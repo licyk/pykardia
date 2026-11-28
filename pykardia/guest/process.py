@@ -6,11 +6,13 @@ from __future__ import annotations
 import contextlib
 import io
 import itertools
-import queue
 import sys
-import threading
 import time
-from typing import BinaryIO, TypeVar
+import types
+from typing import TYPE_CHECKING, BinaryIO, TypeVar, cast
+
+if TYPE_CHECKING:
+    import queue
 
 from pykardia.core.json import dumps, loads
 from pykardia.core.value import JsonValue
@@ -35,11 +37,14 @@ class Channel(Host):
         self.stdin = stdin
         self.stdout = stdout
         self.lock: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+        # imported lazily: a WASM guest embeds this module, and WASI CPython lacks them
+        # set by serve() before any thread starts: WASI CPython has no threading to import
+        self.threading: types.ModuleType = cast(types.ModuleType, _ABSENT)
         self.queue: queue.Queue[JsonValue] | None = None
         self.id: int | None = None
         self.seq = itertools.count()
         self.replies: dict[int, queue.Queue[JsonValue]] = {}
-        self.replies_lock = threading.Lock()
+        self.replies_lock: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
 
     def detached(self) -> Channel:
         """Return a host of no export: under version 3 it reaches the host from anywhere."""
@@ -51,10 +56,11 @@ class Channel(Host):
         """Return a channel over the same streams and reply table, of no export."""
         other = Channel(self.stdin, self.stdout)
         other.lock = self.lock
+        other.threading = self.threading
+        other.replies_lock = self.replies_lock
         other.queue = self.queue
         other.seq = self.seq
         other.replies = self.replies
-        other.replies_lock = self.replies_lock
         return other
 
     def is_detached(self) -> bool:
@@ -113,7 +119,7 @@ class Channel(Host):
         if self.queue is None:
             return self.exchange_v1(message)
         seq = next(self.seq)
-        answer: queue.Queue[JsonValue] = queue.Queue()
+        answer: queue.Queue[JsonValue] = _queues().Queue()
         with self.replies_lock:
             self.replies[seq] = answer
         self.send({**message, "seq": seq})
@@ -160,6 +166,27 @@ class Channel(Host):
             self.queue.put(EOF)
 
 
+class _Absent:
+    """A module a guest has not needed yet; WASI CPython has no threading."""
+
+
+_ABSENT = _Absent()
+
+
+def _threads() -> types.ModuleType:
+    """Import the threading module on first use, outside of WASI."""
+    import threading
+
+    return threading
+
+
+def _queues() -> types.ModuleType:
+    """Import the queue module on first use, outside of WASI."""
+    import queue
+
+    return queue
+
+
 EOF: JsonValue = {"__eof__": True}
 """Queued when stdin closes; compared by identity."""
 
@@ -201,9 +228,11 @@ def serve(guest: type[Guest[C]]) -> None:
         # the host offers the version a kardia-guest 0.2 guest knows; a guest answers
         # with the newest version it speaks, and the host serves that
         if obj.get("export") == "hello" and isinstance(input, dict):
-            channel.lock = threading.Lock()
-            channel.queue = queue.Queue()
-            threading.Thread(target=channel.listen, daemon=True).start()
+            channel.threading = _threads()
+            channel.lock = channel.threading.Lock()
+            channel.queue = _queues().Queue()
+            channel.replies_lock = channel.threading.Lock()
+            channel.threading.Thread(target=channel.listen, daemon=True).start()
             channel.write({"ready": PROTOCOL})
             return serve_v3(guest, runtime, channel)
         serve_v1(runtime, channel, first)
@@ -252,7 +281,7 @@ def serve_v3(guest: type[Guest[C]], runtime: Runtime[C], channel: Channel) -> No
             value = obj.get("input")
             input_bytes = dumps(value) if value is not None else b""
             if export == "call":
-                thread = threading.Thread(
+                thread = channel.threading.Thread(
                     target=run_call,
                     args=(runtime, channel, calls, identity, input_bytes),
                     daemon=True,
@@ -281,7 +310,7 @@ class _Calls:
     def __init__(self) -> None:
         """Start with no call in flight."""
         self.count = 0
-        self.lock = threading.Lock()
+        self.lock = _threads().Lock()
 
     def enter(self) -> None:
         """Count a call that starts."""
