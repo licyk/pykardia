@@ -122,3 +122,36 @@ jobs:
           key: wasi25-cpython31112-${{ runner.os }}-${{ hashFiles('scripts/build_wasi.py') }}
       - run: python scripts/build_wasi.py '${{ runner.temp }}/pykardia-wasi'
       - run: python -m unittest tests.guest.test_wasm_sdk -v
+
+  kardia-interop:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    name: Run this SDK's plugins under kardia
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: '3.11'
+      - run: uv pip install --system -e '.[dev]'
+      # the loader, HMR and guest backends this SDK claims to speak to
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: licyk/kardia
+          path: kardia
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/pykardia-wasi
+          key: wasi25-cpython31112-${{ runner.os }}-${{ hashFiles('scripts/build_wasi.py') }}
+      - run: python scripts/build_wasi.py '${{ runner.temp }}/pykardia-wasi'
+      - run: python -m unittest tests.guest.test_kardia_interop -v
+        env:
+          PYKARDIA_KARDIA: ${{ github.workspace }}/kardia
+          PYKARDIA_PYTHON_SOURCE: ${{ runner.temp }}/pykardia-wasi/Python-3.11.12
+          PYKARDIA_PYTHON_BUILD: ${{ runner.temp }}/pykardia-wasi/build
+          PYKARDIA_WASI_SDK: ${{ runner.temp }}/pykardia-wasi/wasi-sdk-25.0-x86_64-linux
