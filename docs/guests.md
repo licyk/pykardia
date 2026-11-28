@@ -180,7 +180,9 @@ python -m pykardia.guest.export process examples/guest_counter.py Counter /tmp/p
 | `host.view(key)` | 读取已声明依赖的 JSON 视图 |
 | `host.invoke(key, method, args)` | 同步调用另一 guest 的服务 |
 | `host.log(level, text)` | 发送宿主日志 |
-| `host.cancelled()` | 宿主是否已取消正在运行的导出；耗时的调用可据此提前结束（仅 `kardia-guest/2` 进程 guest） |
+| `host.cancelled()` | 宿主是否已取消正在运行的导出；耗时的调用可据此提前结束（仅 `kardia-guest/2` 和 3 进程 guest） |
+| `host.detached()` | 返回可在 `apply` 之后长期保留的宿主句柄；版本 3 进程 guest 上可从任何线程、任何时刻调用（WASM/动态库与版本 1 无此通道，调用报错） |
+| `Guest.event(host, name, payload)` | 接收宿主在导出之外发送的事件；默认忽略。事件可能与该实例的 `call` 并发 |
 
 显式 `pykardia.guest.Error` 将消息返回给宿主；未捕获异常转为 guest panic 错误。
 同一实例的直接或间接重入会被拒绝。进程 guest 的 stdout 是协议通道，`serve()` 会将
@@ -235,11 +237,27 @@ module = guest.module("plugins/jira")
 - 进程在纤程释放之前结束时，`GuestHandle`（`service.handle()` 或 `GuestStarted` 事件）给出
   `GuestExit(status, cause, reason, stderr_tail)`；桥接插件发出 `GuestExited` 事件，并以
   `Fiber.fail` 使纤程失败、撤回其服务。`fiber.update(config)` 会启动新进程。
-  `handle.ping(timeout)` 检查 `kardia-guest/2` guest 是否仍在应答。
+  `handle.ping(timeout)` 检查 `kardia-guest/2` 或 3 guest 是否仍在应答。
 
-协议有两个版本。宿主的第一行以导出形式提供 `kardia-guest/2`：
-`{"export":"hello","input":{"protocol":"kardia-guest/2"}}`。版本 2 的 guest 回复
-`{"ready":"kardia-guest/2"}`；版本 1 的 guest 像对待任何未知导出一样回复 `{"done":1}`，
-宿主随后按版本 1 通信。版本 2 中每次导出带 `id`，相关消息都带同一 `id`；宿主还可发送
-`{"cancel": id}`（guest 可提前结束，结果被丢弃）和 `{"ping": n}`（即使有导出在运行也回复
-`{"pong": n}`）。`serve()` 两个版本都支持，与 Rust 的 `kardia-guest` 和 `kardia-hmr` 一致。
+协议有三个版本。宿主的第一行以导出形式提供 `kardia-guest/2`：
+`{"export":"hello","input":{"protocol":"kardia-guest/2"}}`——这是 0.2 版 guest 唯一认识的
+名字。guest 回复**它能说的最高版本**：`{"ready":"kardia-guest/3"}` 或
+`{"ready":"kardia-guest/2"}`，宿主按回答服务；回复 `{"done":1}` 的是版本 1 guest，宿主随后
+按版本 1 通信。因此用 0.2 版 SDK 构建的 guest 在新宿主上照常运行；反之，新 SDK 构建的 guest
+不能在只认版本 2 的旧宿主上运行。
+
+版本 2 中每次导出带 `id`，相关消息都带同一 `id`；宿主还可发送 `{"cancel": id}`（guest 可
+提前结束，结果被丢弃）和 `{"ping": n}`（即使有导出在运行也回复 `{"pong": n}`）。
+
+版本 3 在不改变上述消息形状的前提下增加三件事：
+
+- 同一实例的多个 `call` 导出可以同时在途，`meta`/`apply`/`dispose` 仍独占。`Guest.call` 与
+  `Guest.event` 因此取实例的共享引用，可能并发执行——共享状态要放到锁或原子后面。
+- guest 到宿主的调用（`provide`/`view`/`invoke`）带 guest 自己分配的 `seq`，回复按 `seq`
+  关联；宿主在读线程上回答，所以多条可以交叉在途，且**不要求属于任何导出**——
+  `host.detached()` 拿到的句柄在 `apply` 之后任何线程都能用。
+- 宿主可随时发送 `{"event": name, "payload": payload}`，guest 立即交给 `Guest.event`，不排在
+  导出队列之后。
+
+WASM 与动态库后端没有到运行中 guest 的通道：`emit` 与 detached host 上的调用在那里报错。
+`serve()` 支持版本 1 与 3；版本 2 由宿主侧兼容，与 Rust 的 `kardia-guest` 和 `kardia-hmr` 一致。

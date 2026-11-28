@@ -85,7 +85,11 @@ class GuestCode(ABC):
 
 
 class GuestInstance(ABC):
-    """A running guest owned by one fiber, called from one thread at a time."""
+    """A running guest owned by one fiber.
+
+    The lifecycle exports run one at a time; ``call`` may run several at once on a
+    transport that multiplexes, and one that does not serializes them itself.
+    """
 
     @abstractmethod
     def call(self, export: Export, input: bytes, control: CallControl) -> bytes:
@@ -98,6 +102,10 @@ class GuestInstance(ABC):
     @abstractmethod
     def close(self) -> None:
         """Release the guest after its last call, whether or not that call succeeded."""
+
+    def emit(self, event: str, payload: JsonValue) -> None:
+        """Send an event to the guest outside of any export; refused where nothing carries it."""
+        raise ValueError("this guest cannot receive events between its calls")
 
     def handle(self) -> GuestHandle | None:
         """Return the process running the guest, for a transport that has one."""
@@ -120,7 +128,11 @@ class AbiInstance(GuestInstance):
 
 
 class Slot:
-    """The instance a fiber owns, empty once disposed, serialized across threads."""
+    """The instance a fiber owns, empty once disposed.
+
+    The lifecycle exports (``meta``, ``apply``, ``dispose``) hold ``lock``; a ``call`` only
+    reads the instance, so it takes the handle and leaves the lock to them.
+    """
 
     def __init__(self) -> None:
         """Start an empty slot before instantiating its guest."""
@@ -128,6 +140,8 @@ class Slot:
         self.lock = threading.Lock()
         self.disposed = False
         self.handle: GuestHandle | None = None
+        self.answering = 0
+        self.answering_lock = threading.Lock()
 
     def is_available(self) -> bool:
         """Report whether the instance can still answer."""
@@ -145,6 +159,27 @@ class Entered(threading.local):
 
 
 _ENTERED = Entered()
+
+
+class Answering:
+    """The span of a host call a transport answers off the calling thread."""
+
+    def __init__(self, slot: Slot) -> None:
+        """Count the call on ``slot``."""
+        self.slot = slot
+        with slot.answering_lock:
+            slot.answering += 1
+
+    def release(self) -> None:
+        """Uncount the call."""
+        with self.slot.answering_lock:
+            self.slot.answering -= 1
+
+
+def answering(slot: Slot) -> bool:
+    """Report whether a transport is answering one of the instance's host calls elsewhere."""
+    with slot.answering_lock:
+        return slot.answering > 0
 
 
 class GuestHost:
@@ -192,8 +227,26 @@ class GuestHost:
         return self.context_or_error().view(key)
 
     def invoke(self, key: str, method: str, args: JsonValue) -> JsonValue:
-        """Call another guest service through the checked caller context."""
-        return self.context_or_error().get_as(key, GuestService).arc().call(method, args)
+        """Call another guest service through the checked caller context.
+
+        A guest calling itself, directly or through other guests, would wait for the very
+        export that made the host call: the call into the instance then meets this one
+        answering, and is refused.
+        """
+        slot = self._slot() if self._slot is not None else None
+        answering = Answering(slot) if slot is not None else None
+        try:
+            return self.context_or_error().get_as(key, GuestService).arc().call(method, args)
+        finally:
+            if answering is not None:
+                answering.release()
+
+    def emit(self, event: str, payload: JsonValue) -> None:
+        """Send an event to this instance's guest outside of any export."""
+        slot = self._slot() if self._slot is not None else None
+        if slot is None or slot.disposed or slot.instance is None:
+            raise ValueError("the guest instance is disposed")
+        slot.instance.emit(event, payload)
 
     def context_or_error(self) -> Context:
         """Reject service callbacks while the separate metadata instance is running."""
@@ -301,6 +354,16 @@ class GuestService:
     def handle(self) -> GuestHandle | None:
         """Return the process running the guest, for a transport that has one."""
         return self._handle
+
+    def emit(self, event: str, payload: JsonValue) -> None:
+        """Send an event to the guest outside of any call, while the instance runs.
+
+        A transport without a channel to its guest between calls (WASM, dylib) refuses it.
+        """
+        slot = self._slot() if self._slot is not None else None
+        if slot is None or slot.disposed or slot.instance is None:
+            raise gone(self._handle)
+        slot.instance.emit(event, payload)
 
     def call_with(self, method: str, args: JsonValue, control: CallControl) -> JsonValue:
         """Invoke the owning instance and decode its result."""
@@ -459,19 +522,28 @@ def check_meta(slot: Slot, expected: GuestMeta) -> None:
 
 
 def run(slot: Slot, export: Export, input: bytes, control: CallControl) -> bytes:
-    """Serialize guest calls, reject same-thread reentry and clear disposed slots."""
-    if slot in _ENTERED.slots:
+    """Run an export: lifecycle exports serialized, calls concurrent where the transport allows.
+
+    Rejects reentry into an instance that is running on this thread, or whose host call a
+    transport is answering elsewhere; clears a disposed slot.
+    """
+    if slot in _ENTERED.slots or answering(slot):
         raise ValueError("re-entrant call into a guest instance")
     _ENTERED.slots.append(slot)
     try:
+        if control.is_cancelled():
+            raise ValueError("the guest call was cancelled")
+        if export is Export.CALL:
+            instance = slot.instance
+            if instance is None:
+                raise gone(slot.handle)
+            return instance.call(export, input, control)
         deadline = control.deadline()
         timeout = -1 if deadline is None else max(0.0, deadline - time.monotonic())
-        # waiting for another call to finish: this one fails, the guest is not stopped
+        # waiting for another lifecycle export to finish: this one fails, the guest is not stopped
         if not slot.lock.acquire(timeout=timeout):
             raise timed_out()
         try:
-            if control.is_cancelled():
-                raise ValueError("the guest call was cancelled")
             instance = slot.instance
             if instance is None:
                 raise gone(slot.handle)

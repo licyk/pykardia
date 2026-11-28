@@ -1,9 +1,11 @@
 """Run the Python SDK in actual subprocesses through the production process host."""
 
+import asyncio
 import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import ClassVar
@@ -131,9 +133,49 @@ class ProcessSdkTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_calls_of_one_instance_run_at_the_same_time(self) -> None:
+        """Two calls that each wait for the host finish together, not one after the other."""
+        if self.kind != "process":
+            self.skipTest("only the process transport multiplexes")
+        counter = await self.start(self.root, {"initial": 0})
+        start = time.monotonic()
+        results = await asyncio.gather(
+            counter.call_async("sleep", 400), counter.call_async("sleep", 400)
+        )
+        self.assertEqual(results, ["slept", "slept"])
+        self.assertLess(time.monotonic() - start, 0.75)
+
+    async def test_an_event_reaches_the_guest_between_exports(self) -> None:
+        """Deliver the host's event without an export.
+
+        The host it comes with reaches the host.
+        """
+        if self.kind != "process":
+            self.skipTest("only the process transport carries events between exports")
+        counter = await self.start(self.root, {"initial": 5})
+        counter.emit("settings", {"theme": "dark"})
+        sleeping = asyncio.ensure_future(counter.call_async("sleep", 200))
+        await asyncio.sleep(0.05)
+        counter.emit("settings", {"theme": "light"})
+        self.assertEqual(await sleeping, "slept")
+        self.assertEqual(
+            counter.call("events", None),
+            [
+                ["settings", {"payload": {"theme": "dark"}, "seen": counter.value()}],
+                ["settings", {"payload": {"theme": "light"}, "seen": counter.value()}],
+            ],
+        )
+
+    async def test_a_guest_calls_the_host_from_outside_its_export(self) -> None:
+        """A host the guest kept from apply reaches the host through no export."""
+        if self.kind != "process":
+            self.skipTest("only the process transport reaches the host outside an export")
+        counter = await self.start(self.root, {"initial": 5})
+        self.assertEqual(counter.call("detach", None), counter.value())
+
 
 class ProcessProtocolTests(unittest.TestCase):
-    """Drive an exported Python guest by hand: protocol 1, and kardia-guest/2 after hello."""
+    """Drive an exported Python guest by hand: protocol 1, and kardia-guest/3 after hello."""
 
     def setUp(self) -> None:
         """Export the counter guest and start it with piped stdio."""
@@ -178,15 +220,15 @@ class ProcessProtocolTests(unittest.TestCase):
         self.assertEqual(self.receive(), {"output": "3"})
         self.assertEqual(self.receive(), {"done": 0})
 
-    def test_speaks_kardia_guest_2_after_the_handshake(self) -> None:
-        """Ready, ids, pings during a call and cancellation."""
-        self.send({"export": "hello", "input": {"protocol": "kardia-guest/2"}})
-        self.assertEqual(self.receive(), {"ready": "kardia-guest/2"})
+    def test_speaks_kardia_guest_3_after_the_handshake(self) -> None:
+        """Ready, ids and seqs, pings during a call, cancellation, events and a kept host."""
+        self.send({"export": "hello", "input": {"protocol": "kardia-guest/3"}})
+        self.assertEqual(self.receive(), {"ready": "kardia-guest/3"})
         self.send({"id": 1, "export": "apply", "input": {"config": None, "imports": {}}})
         provide = self.receive()
         assert isinstance(provide, dict)
-        self.assertEqual((provide["id"], provide["call"]), (1, "provide"))
-        self.send({"id": 1, "result": None})
+        self.assertEqual((provide["id"], provide["call"], provide["seq"]), (1, "provide", 0))
+        self.send({"seq": 0, "result": None})
         self.assertEqual(
             self.receive(),
             {"call": "log", "level": 2, "text": "Python guest applied 你好", "id": 1},
@@ -204,13 +246,51 @@ class ProcessProtocolTests(unittest.TestCase):
         self.send({"cancel": 2})
         self.assertEqual(self.receive(), {"output": '"cancelled"', "id": 2})
         self.assertEqual(self.receive(), {"done": 0, "id": 2})
+        # an event reaches the guest between exports; the host it comes with reaches the host
+        self.send({"event": "settings", "payload": {"theme": "dark"}})
+        view = self.receive()
+        assert isinstance(view, dict)
+        self.assertEqual((view["call"], view["key"], view.get("id")), ("view", "counter", None))
+        self.send({"seq": view["seq"], "result": {"initial": None, "imports": {}}})
+        self.send(
+            {
+                "id": 3,
+                "export": "call",
+                "input": {"key": "counter", "method": "events", "args": None},
+            }
+        )
+        output = self.receive()
+        assert isinstance(output, dict) and isinstance(output["output"], str)
+        self.assertEqual(
+            json.loads(output["output"]),
+            [
+                [
+                    "settings",
+                    {"payload": {"theme": "dark"}, "seen": {"initial": None, "imports": {}}},
+                ]
+            ],
+        )
+        self.assertEqual(self.receive(), {"done": 0, "id": 3})
+        # a host the guest kept from apply reaches the host outside any export
+        self.send(
+            {
+                "id": 4,
+                "export": "call",
+                "input": {"key": "counter", "method": "detach", "args": None},
+            }
+        )
+        view = self.receive()
+        assert isinstance(view, dict)
+        self.assertEqual(view["call"], "view")
+        self.send({"seq": view["seq"], "result": {"initial": None, "imports": {}}})
+        output = self.receive()
+        assert isinstance(output, dict) and isinstance(output["output"], str)
+        self.assertEqual(json.loads(output["output"]), {"initial": None, "imports": {}})
+        self.assertEqual(self.receive(), {"done": 0, "id": 4})
 
     def test_answers_a_handshake_it_does_not_know_as_protocol_1(self) -> None:
-        """An unknown protocol offer fails like any unknown export."""
+        """The guest names its own version whatever the host offered; the host serves it."""
         self.send({"export": "hello", "input": {"protocol": "kardia-guest/9"}})
-        self.assertEqual(self.receive(), {"done": 1})
-        self.send({"export": "meta", "input": None})
-        output = self.receive()
-        assert isinstance(output, dict)
-        self.assertIn("output", output)
-        self.assertEqual(self.receive(), {"done": 0})
+        self.assertEqual(self.receive(), {"ready": "kardia-guest/3"})
+        self.send({"id": 1, "export": "dispose", "input": None})
+        self.assertEqual(self.receive(), {"done": 0, "id": 1})

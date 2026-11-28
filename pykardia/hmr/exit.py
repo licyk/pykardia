@@ -62,7 +62,7 @@ class GuestHandle:
         return self._shared.pid
 
     def protocol(self) -> int:
-        """Return the protocol the guest speaks: 1 or 2 (``kardia-guest/2``)."""
+        """Return the protocol the guest speaks: 1 or 3 (``kardia-guest/3``)."""
         return self._shared.protocol
 
     def exit(self) -> GuestExit | None:
@@ -94,7 +94,10 @@ class GuestHandle:
         self._shared.kill(ExitCause.KILLED, "killed by the host")
 
     async def ping(self, timeout: float) -> float:
-        """Check that a ``kardia-guest/2`` guest answers, even during a call; return the RTT."""
+        """Check that a ``kardia-guest/2`` or 3 guest answers, even during a call.
+
+        Return the round trip.
+        """
         if self.protocol() < 2:
             raise ValueError("ping needs a guest speaking kardia-guest/2")
         if self.exit() is not None:

@@ -1,4 +1,7 @@
-"""Process guests: spawners, caller metadata, deadlines, cancellation, exits and protocol 1."""
+"""Process guests built with the pinned kardia-guest 0.2.2.
+
+Covers spawners, metadata, deadlines, exits and protocols 1 and 2.
+"""
 
 import asyncio
 import os

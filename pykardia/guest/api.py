@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import IntEnum
@@ -48,28 +49,62 @@ class Request:
 
 
 class Cancellation:
-    """The running ``kardia-guest/2`` export (0: none) and the last one its host cancelled."""
+    """The running export (0: none) and whether its host cancelled it; one per thread."""
 
     def __init__(self) -> None:
-        """Start with no export running."""
-        self.running = 0
-        self.cancelled = 0
+        """Start with no export running and none cancelled."""
+        self.local = threading.local()
+        self.lock = threading.Lock()
+        self.cancelled: set[int] = set()
+
+    def begin(self, identity: int) -> None:
+        """Run export ``identity`` on this thread, not cancelled yet."""
+        self.local.identity = identity
+        self.local.cancelled = False
+
+    def end(self) -> None:
+        """Leave the export of this thread."""
+        with self.lock:
+            self.cancelled.discard(self.local.identity)
+        self.local.identity = 0
+
+    def cancel(self, identity: int) -> None:
+        """Cancel export ``identity``; its thread sees it on its next check."""
+        with self.lock:
+            self.cancelled.add(identity)
 
     def is_cancelled(self) -> bool:
-        """Report whether the running export was cancelled."""
-        return self.running != 0 and self.cancelled == self.running
+        """Report whether the export running on this thread was cancelled."""
+        identity = getattr(self.local, "identity", 0)
+        return identity != 0 and identity in self.cancelled
 
 
 CANCELLATION = Cancellation()
 
 
 class Host(ABC):
-    """Synchronous host calls available while a guest export is running."""
+    """Synchronous host calls available while a guest export is running.
+
+    Under ``kardia-guest/3`` a host the guest keeps (``detached()``) reaches the host
+    from any thread at any time while the instance runs, between exports too.
+    """
+
+    def detached(self) -> Host:
+        """Return a host that reaches the host outside of any export.
+
+        The WASM and dylib backends, and a process guest under version 1, have no
+        channel there: a call through the returned host fails.
+        """
+        return self
+
+    def is_detached(self) -> bool:
+        """Report whether ``detached()`` reaches the host outside an export."""
+        return False
 
     def cancelled(self) -> bool:
         """Report whether the host cancelled the running export, so a long call may stop.
 
-        Only a process guest served under ``kardia-guest/2`` is told; elsewhere this is False.
+        Only a process guest served under ``kardia-guest/3`` is told; elsewhere this is False.
         """
         return CANCELLATION.is_cancelled()
 
@@ -91,7 +126,12 @@ class Host(ABC):
 
 
 class Guest(Generic[C], ABC):
-    """Implement one plugin instance, with a typed configuration and static module metadata."""
+    """Implement one plugin instance, with a typed configuration and static module metadata.
+
+    ``call`` and ``event`` take the instance by its shared reference: under ``kardia-guest/3``
+    they may run at the same time on threads of their own, so state they share goes behind
+    a lock. ``apply`` and ``dispose`` run alone.
+    """
 
     Config: TypeForm[C]
 
@@ -108,6 +148,14 @@ class Guest(Generic[C], ABC):
     def call(self, host: Host, request: Request) -> JsonValue:
         """Reject methods by default with the original guest SDK's diagnostic."""
         raise Error(f"{request.key} has no method {request.method}")
+
+    def event(self, host: Host, name: str, payload: JsonValue) -> None:
+        """Receive an event the host sent outside of any call, while the instance runs.
+
+        The host's host reaches the host from any thread. A guest that receives no
+        event ignores it.
+        """
+        return None
 
     def dispose(self, host: Host) -> None:
         """Release this guest instance before its transport is closed."""

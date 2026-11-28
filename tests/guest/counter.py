@@ -1,5 +1,6 @@
 """A typed Python guest used unchanged by every exported transport."""
 
+import threading
 import time
 from dataclasses import dataclass
 
@@ -21,8 +22,11 @@ class Counter(Guest[CounterConfig]):
     Config = CounterConfig
 
     def __init__(self, count: int) -> None:
-        """Retain only this instance's mutable counter."""
+        """Retain this instance's mutable counter and the events it received."""
         self.count = count
+        self.lock = threading.Lock()
+        self.events: list[tuple[str, JsonValue]] = []
+        self.detached: Host | None = None
 
     @staticmethod
     def meta() -> Meta:
@@ -34,14 +38,27 @@ class Counter(Guest[CounterConfig]):
         """Provide the initial view, log application and create independent mutable state."""
         host.provide("counter", {"initial": config.initial, "imports": imports})
         host.log(Level.Info, "Python guest applied 你好")
-        return cls(config.initial)
+        guest = cls(config.initial)
+        guest.detached = host.detached()
+        return guest
 
     def call(self, host: Host, request: Request) -> JsonValue:
         """Handle counter updates, host forwarding and explicit error/print cases."""
         if request.method == "increment":
             assert isinstance(request.args, int)
-            self.count += request.args
-            return self.count
+            with self.lock:
+                self.count += request.args
+                return self.count
+        if request.method == "events":
+            with self.lock:
+                return [[name, payload] for name, payload in self.events]
+        if request.method == "detach":
+            # the host kept from apply reaches the host outside any export
+            assert self.detached is not None
+            try:
+                return self.detached.view("counter")
+            except Error as error:
+                return str(error)
         if request.method == "view":
             assert isinstance(request.args, str)
             return host.view(request.args)
@@ -72,6 +89,15 @@ class Counter(Guest[CounterConfig]):
     def dispose(self, host: Host) -> None:
         """Report release through the original host logging ABI."""
         host.log(Level.Info, "Python guest disposed")
+
+    def event(self, host: Host, name: str, payload: JsonValue) -> None:
+        """Record the event with what the host's view of this counter was when it arrived."""
+        try:
+            seen = host.view("counter")
+        except Error as error:
+            seen = str(error)
+        with self.lock:
+            self.events.append((name, {"payload": payload, "seen": seen}))
 
 
 if __name__ == "__main__":

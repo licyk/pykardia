@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Python guest SDK process adapter: JSON lines on stdin/stdout, version 1 or kardia-guest/2."""
+"""Python guest SDK process adapter: JSON lines on stdin/stdout, version 1 or kardia-guest/3."""
 
 from __future__ import annotations
 
 import contextlib
+import io
+import itertools
+import queue
 import sys
-from typing import TYPE_CHECKING, BinaryIO, TypeVar
+import threading
+import time
+from typing import BinaryIO, TypeVar
 
 from pykardia.core.json import dumps, loads
 from pykardia.core.value import JsonValue
@@ -13,15 +18,17 @@ from pykardia.guest.abi import reply_value
 from pykardia.guest.api import CANCELLATION, Error, Guest, Host, Level
 from pykardia.guest.runtime import Runtime
 
-if TYPE_CHECKING:
-    import queue
-
 C = TypeVar("C")
-PROTOCOL = "kardia-guest/2"
+PROTOCOL = "kardia-guest/3"
 
 
 class Channel(Host):
-    """Synchronous host callbacks over one process's dedicated protocol streams."""
+    """Synchronous host callbacks over one process's dedicated protocol streams.
+
+    Under ``kardia-guest/3`` every host call goes out under a ``seq`` of its own and
+    waits for its own reply, so calls of the instance may overlap and a host kept past
+    its export reaches the host from any thread.
+    """
 
     def __init__(self, stdin: BinaryIO, stdout: BinaryIO) -> None:
         """Capture the real pipes before application stdout is redirected to stderr."""
@@ -30,6 +37,29 @@ class Channel(Host):
         self.lock: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
         self.queue: queue.Queue[JsonValue] | None = None
         self.id: int | None = None
+        self.seq = itertools.count()
+        self.replies: dict[int, queue.Queue[JsonValue]] = {}
+        self.replies_lock = threading.Lock()
+
+    def detached(self) -> Channel:
+        """Return a host of no export: under version 3 it reaches the host from anywhere."""
+        if self.queue is None:
+            return _Unreachable()
+        return self._shared()
+
+    def _shared(self) -> Channel:
+        """Return a channel over the same streams and reply table, of no export."""
+        other = Channel(self.stdin, self.stdout)
+        other.lock = self.lock
+        other.queue = self.queue
+        other.seq = self.seq
+        other.replies = self.replies
+        other.replies_lock = self.replies_lock
+        return other
+
+    def is_detached(self) -> bool:
+        """Report whether the host reaches the host outside an export (version 3)."""
+        return self.queue is not None
 
     def read(self) -> JsonValue:
         """Read one valid JSON line from stdin, raising EOF when it closes or is invalid."""
@@ -57,7 +87,7 @@ class Channel(Host):
             self.stdout.flush()
 
     def send(self, message: dict[str, JsonValue]) -> None:
-        """Write a message of the running export, with its id under kardia-guest/2."""
+        """Write a message of the running export, with its id under kardia-guest/3."""
         self.write(message if self.id is None else {**message, "id": self.id})
 
     def log(self, level: Level, text: str) -> None:
@@ -80,8 +110,23 @@ class Channel(Host):
 
     def request(self, message: dict[str, JsonValue]) -> bytes:
         """Exchange one callback and preserve the original process SDK's null-to-empty rule."""
-        self.send(message)
-        response = self.receive()
+        if self.queue is None:
+            return self.exchange_v1(message)
+        seq = next(self.seq)
+        answer: queue.Queue[JsonValue] = queue.Queue()
+        with self.replies_lock:
+            self.replies[seq] = answer
+        self.send({**message, "seq": seq})
+        response = answer.get()
+        return self.decode(response)
+
+    def exchange_v1(self, message: dict[str, JsonValue]) -> bytes:
+        """Exchange one callback on the export's own thread (version 1)."""
+        self.write(message)
+        return self.decode(self.receive())
+
+    def decode(self, response: JsonValue) -> bytes:
+        """Raise the reply's error, or return its result as bytes (empty for null)."""
         obj = response if isinstance(response, dict) else {}
         if "error" in obj:
             error = obj["error"]
@@ -90,17 +135,25 @@ class Channel(Host):
         return dumps(result) if result is not None else b""
 
     def listen(self) -> None:
-        """Read stdin for kardia-guest/2: answer pings, record cancellations, queue the rest."""
+        """Read stdin for kardia-guest/3: answer pings, record cancellations and replies.
+
+        The rest is queued for the export it belongs to.
+        """
         assert self.queue is not None
         try:
             while True:
                 message = self.read()
                 obj = message if isinstance(message, dict) else {}
-                cancel = obj.get("cancel")
                 if "ping" in obj:
                     self.write({"pong": obj["ping"]})
-                elif isinstance(cancel, int) and not isinstance(cancel, bool):
-                    CANCELLATION.cancelled = cancel
+                elif (cancel := obj.get("cancel")) is not None and type(cancel) is int:
+                    CANCELLATION.cancel(cancel)
+                elif (seq := obj.get("seq")) is not None and type(seq) is int:
+                    if "result" in obj or "error" in obj:
+                        with self.replies_lock:
+                            answer = self.replies.pop(seq, None)
+                        if answer is not None:
+                            answer.put(message)
                 else:
                     self.queue.put(message)
         except (EOFError, OSError, ValueError):
@@ -111,12 +164,30 @@ EOF: JsonValue = {"__eof__": True}
 """Queued when stdin closes; compared by identity."""
 
 
+class _Unreachable(Channel):
+    """The host of a version 1 guest kept past its export: nothing carries a call."""
+
+    def __init__(self) -> None:
+        """Share no stream."""
+        super().__init__(io.BytesIO(b""), io.BytesIO())
+
+    def is_detached(self) -> bool:
+        """Report that this host reaches the host outside an export."""
+        return True
+
+    def request(self, message: dict[str, JsonValue]) -> bytes:
+        """Refuse the call: the host cannot be reached here."""
+        raise Error("this guest has no channel to its host outside an export")
+
+
 def serve(guest: type[Guest[C]]) -> None:
     """Serve one guest until dispose or EOF, keeping application prints off protocol stdout.
 
-    A host offering kardia-guest/2 gets it: a thread then reads stdin, so pings are answered
-    while an export runs and a cancelled export sees ``Host.cancelled``. Any other host is
-    served protocol version 1.
+    A host offering kardia-guest/3 gets it: a thread then reads stdin, so pings are answered
+    and cancellations recorded while exports run; each ``call`` export runs on a thread of
+    its own, so calls of the instance overlap; ``meta``, ``apply`` and ``dispose`` run alone
+    after the calls in flight; an event the host sends is delivered as it comes. Any other
+    host is served protocol version 1.
     """
     channel = Channel(sys.stdin.buffer, sys.stdout.buffer)
     runtime = Runtime(guest)
@@ -127,37 +198,134 @@ def serve(guest: type[Guest[C]]) -> None:
             return
         obj = first if isinstance(first, dict) else {}
         input = obj.get("input")
+        # the host offers the version a kardia-guest 0.2 guest knows; a guest answers
+        # with the newest version it speaks, and the host serves that
         if obj.get("export") == "hello" and isinstance(input, dict):
-            if input.get("protocol") == PROTOCOL:
-                # imported here only: WASM guests embed this module, and WASI CPython lacks them
-                import queue
-                import threading
+            channel.lock = threading.Lock()
+            channel.queue = queue.Queue()
+            threading.Thread(target=channel.listen, daemon=True).start()
+            channel.write({"ready": PROTOCOL})
+            return serve_v3(guest, runtime, channel)
+        serve_v1(runtime, channel, first)
 
-                channel.lock = threading.Lock()
-                channel.queue = queue.Queue()
-                threading.Thread(target=channel.listen, daemon=True).start()
-                channel.write({"ready": PROTOCOL})
-                first = None
-        request: JsonValue = first
+
+def serve_v1(runtime: Runtime[C], channel: Channel, first: JsonValue) -> None:
+    """Serve a version 1 host: one export at a time, host calls answered on this thread."""
+    request: JsonValue = first
+    while True:
+        if request is None:
+            try:
+                request = channel.receive()
+            except EOFError:
+                return
+        obj = request if isinstance(request, dict) else {}
+        request = None
+        export = obj.get("export")
+        export = export if isinstance(export, str) else ""
+        value = obj.get("input")
+        input_bytes = dumps(value) if value is not None else b""
+        status, output = runtime.dispatch(export, channel, input_bytes)
+        if output is not None:
+            channel.send({"output": output.decode("utf-8", errors="replace")})
+        channel.send({"done": status})
+        if export == "dispose":
+            return
+
+
+def serve_v3(guest: type[Guest[C]], runtime: Runtime[C], channel: Channel) -> None:
+    """Serve kardia-guest/3: calls on threads of their own, events as they come."""
+    assert channel.queue is not None
+    calls = _Calls()
+    try:
         while True:
-            if request is None:
-                try:
-                    request = channel.receive()
-                except EOFError:
-                    return
+            request = channel.queue.get()
+            if request is EOF:
+                return
             obj = request if isinstance(request, dict) else {}
-            request = None
+            if "event" in obj:
+                deliver_event(runtime, channel, obj)
+                continue
             identity = obj.get("id")
-            channel.id = identity if type(identity) is int else None
-            CANCELLATION.running = channel.id or 0
+            identity = identity if type(identity) is int else 0
             export = obj.get("export")
             export = export if isinstance(export, str) else ""
             value = obj.get("input")
             input_bytes = dumps(value) if value is not None else b""
+            if export == "call":
+                thread = threading.Thread(
+                    target=run_call,
+                    args=(runtime, channel, calls, identity, input_bytes),
+                    daemon=True,
+                )
+                calls.enter()
+                thread.start()
+                continue
+            calls.wait()
+            channel.id = identity
+            CANCELLATION.begin(identity)
             status, output = runtime.dispatch(export, channel, input_bytes)
             if output is not None:
                 channel.send({"output": output.decode("utf-8", errors="replace")})
             channel.send({"done": status})
-            CANCELLATION.running = 0
+            CANCELLATION.end()
+            channel.id = None
             if export == "dispose":
                 return
+    finally:
+        calls.wait()
+
+
+class _Calls:
+    """The calls of the instance running on their own threads."""
+
+    def __init__(self) -> None:
+        """Start with no call in flight."""
+        self.count = 0
+        self.lock = threading.Lock()
+
+    def enter(self) -> None:
+        """Count a call that starts."""
+        with self.lock:
+            self.count += 1
+
+    def leave(self) -> None:
+        """Uncount a call that ended."""
+        with self.lock:
+            self.count -= 1
+
+    def wait(self) -> None:
+        """Wait until no call is in flight."""
+        while self.count:
+            time.sleep(0.001)
+
+
+def run_call(
+    runtime: Runtime[C], channel: Channel, calls: _Calls, identity: int, input_bytes: bytes
+) -> None:
+    """Run one ``call`` export on its thread and report its end."""
+    host = channel.detached()
+    host.id = identity
+    CANCELLATION.begin(identity)
+    try:
+        status, output = runtime.dispatch("call", host, input_bytes)
+        if output is not None:
+            host.send({"output": output.decode("utf-8", errors="replace")})
+        host.send({"done": status})
+    finally:
+        CANCELLATION.end()
+        calls.leave()
+
+
+def deliver_event(runtime: Runtime[C], channel: Channel, obj: dict[str, JsonValue]) -> None:
+    """Hand an event to the instance; a guest that receives none ignores it."""
+    instance = runtime.instance
+    if instance is None:
+        return
+    host = channel.detached()
+    name = obj.get("event")
+    payload = obj.get("payload")
+    try:
+        instance.event(host, name if isinstance(name, str) else "", payload)
+    except Exception:
+        # a panic in an event callback is contained; the host has nothing to report it to
+        pass

@@ -1,17 +1,22 @@
 """Executables as guests: one child process per instance, speaking JSON lines.
 
-Protocol version 1 and ``kardia-guest/2`` are both spoken: the host offers version 2 as a
-``hello`` export, which a version 1 guest answers with status 1.
+Protocol version 1 and ``kardia-guest/3`` are both spoken: the host offers version 3 as a
+``hello`` export, which a version 1 guest answers with status 1. Under version 3 a reader
+thread hands each message to the export or host call waiting for it, so calls of one
+instance run at the same time, the guest may call the host from anywhere, and the host
+may send events between exports.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from abc import ABC, abstractmethod
@@ -38,8 +43,10 @@ from pykardia.hmr.guest import (
 )
 from pykardia.hmr.pipes import Cancel, Closed, GuestChild, Message, Shared, start
 
-PROTOCOL = "kardia-guest/2"
+PROTOCOL = "kardia-guest/3"
 """The protocol version a host offers in its handshake."""
+LEGACY = "kardia-guest/2"
+"""The version before, which a guest built with kardia-guest 0.2 speaks."""
 HANDSHAKE_TIMEOUT = 10.0
 FRAME_LIMIT = 16 * 1024 * 1024
 DISPOSE_TIMEOUT = 5.0
@@ -218,6 +225,8 @@ class ProcessGuest(GuestCode):
         instance = ProcessInstance(host, shared, self.timeout)
         try:
             instance.handshake(self.handshake_timeout)
+            if shared.protocol >= 3:
+                instance.start_reader()
         except Exception:
             instance.close()
             raise
@@ -241,6 +250,22 @@ class Fault(Exception):
         self.kill = kill
 
 
+class _Pending:
+    """One export the host sent and waits for."""
+
+    def __init__(self) -> None:
+        """Start with no output, not cancelled, no answer."""
+        self.output = b""
+        self.cancelled = False
+        self.result: bytes | Fault | ValueError | None = None
+        self.arrived = threading.Event()
+
+    def finish(self, result: bytes | Fault | ValueError) -> None:
+        """Record the export's end and wake its caller."""
+        self.result = result
+        self.arrived.set()
+
+
 class ProcessInstance(GuestInstance):
     """A guest instance in a child process."""
 
@@ -249,35 +274,51 @@ class ProcessInstance(GuestInstance):
         self.host = host
         self.shared = shared
         self.timeout = timeout
-        self.calls = 0
-        self.broken = False
+        self.calls = itertools.count(1)
+        self.broken: Exception | None = None
+        self.lock = threading.Lock()
+        self.serial = threading.Lock()
+        self.pending: dict[int, _Pending] = {}
+        self.pending_lock = threading.Lock()
+        self.closed: Fault | None = None
+        self.reader: threading.Thread | None = None
 
     def handshake(self, timeout: float) -> None:
-        """Offer ``kardia-guest/2``; a version 1 guest answers with a failure status."""
-        self.shared.send({"export": "hello", "input": {"protocol": PROTOCOL}})
+        """Offer the handshake under the name a kardia-guest 0.2 guest knows.
+
+        The guest answers with the newest version it speaks, which is served; a version 1
+        guest answers with a failure status and is served version 1.
+        """
         deadline = time.monotonic() + timeout
         try:
-            while True:
-                received = self.receive(deadline)
-                if isinstance(received, Cancel):
-                    continue
-                message = received if isinstance(received, dict) else {}
-                if "ready" in message:
-                    if message["ready"] != PROTOCOL:
-                        version = dumps(message["ready"]).decode("utf-8")
-                        raise Fault(f"the guest speaks an unknown protocol: {version}", True)
-                    self.shared.protocol = 2
-                    return
-                if "done" in message:
-                    return
-                if "output" not in message:
-                    raise Fault(f"unexpected message from guest: {text_of(received)}", True)
+            self.shared.send({"export": "hello", "input": {"protocol": LEGACY}})
+            ready = self.offered(deadline)
+            if ready == PROTOCOL:
+                self.shared.protocol = 3
+            elif ready == LEGACY:
+                self.shared.protocol = 2
+            elif ready is not None:
+                raise Fault(f"the guest speaks an unknown protocol: {ready}", True)
         except Fault as fault:
             raise self.fault(fault) from None
 
+    def offered(self, deadline: float) -> str | None:
+        """Return the version a guest answered to the offer, or ``None`` when it failed it."""
+        while True:
+            received = self.receive(deadline)
+            if isinstance(received, Cancel):
+                continue
+            message = received if isinstance(received, dict) else {}
+            if "ready" in message:
+                return message["ready"] if isinstance(message["ready"], str) else ""
+            if "done" in message:
+                return None
+            if "output" not in message:
+                raise Fault(f"unexpected message from guest: {text_of(received)}", True)
+
     def call(self, export: Export, input: bytes, control: CallControl) -> bytes:
         """Exchange one export; a fault breaks the instance and reports its exit first."""
-        if self.broken:
+        if self.broken is not None:
             if export is Export.DISPOSE:
                 return b""
             raise exited()
@@ -289,16 +330,84 @@ class ProcessInstance(GuestInstance):
         deadline = control.deadline()
         if deadline is None and timeout is not None:
             deadline = time.monotonic() + timeout
-        self.calls += 1
-        number = self.calls
+        number = next(self.calls)
         control.on_cancel(lambda: self.shared.incoming.put(Cancel(number)))
+        v3 = self.shared.protocol == 3
+        if not v3 or export is not Export.CALL:
+            # a version 1 guest speaks one exchange at a time; under version 3 the
+            # lifecycle exports still do, as they change the instance
+            if not self.serial.acquire(
+                timeout=-1 if deadline is None else max(0.0, deadline - time.monotonic())
+            ):
+                raise timed_out()
+            try:
+                if control.is_cancelled():
+                    raise ValueError("the guest call was cancelled")
+                return (
+                    self.exchange(export, input, number, deadline)
+                    if v3
+                    else self.exchange_serial(number, export, input, deadline)
+                )
+            except Fault as fault:
+                raise self.fault(fault) from None
+            finally:
+                self.serial.release()
+        if control.is_cancelled():
+            raise ValueError("the guest call was cancelled")
         try:
             return self.exchange(export, input, number, deadline)
         except Fault as fault:
             raise self.fault(fault) from None
 
+    def emit(self, event: str, payload: JsonValue) -> None:
+        """Send an event to the guest between exports (version 3 only)."""
+        if self.shared.protocol < 3:
+            raise ValueError("events need a guest speaking kardia-guest/3")
+        if self.broken is not None:
+            raise exited()
+        self.shared.send({"event": event, "payload": payload})
+
+    def start_reader(self) -> None:
+        """Start the thread that dispatches the guest's messages under version 3."""
+        self.reader = threading.Thread(target=self.read_loop, name="guest-reader", daemon=True)
+        self.reader.start()
+
     def exchange(self, export: Export, input: bytes, number: int, deadline: float | None) -> bytes:
-        """Send the export and answer the guest's host calls until it is done."""
+        """Send the export and wait for its end; the reader answers the host calls."""
+        pending = _Pending()
+        with self.pending_lock:
+            if self.closed is not None:
+                raise self.closed
+            self.pending[number] = pending
+        self.shared.send(
+            {"id": number, "export": export.value, "input": loads(input) if input else None}
+        )
+        if not pending.arrived.wait(
+            None if deadline is None else max(0.0, deadline - time.monotonic())
+        ):
+            with self.pending_lock:
+                self.pending.pop(number, None)
+            raise Fault(str(timed_out()), True)
+        with self.pending_lock:
+            fault = self.closed
+            result = pending.result
+        if fault is not None:
+            raise fault
+        if isinstance(result, Fault):
+            raise result
+        if not isinstance(result, bytes):
+            if result is None:
+                raise ValueError("the guest ended its export without an answer")
+            raise result
+        return result
+
+    def exchange_serial(
+        self, number: int, export: Export, input: bytes, deadline: float | None
+    ) -> bytes:
+        """Send the export of a version 1 or 2 guest and answer its host calls until it is done.
+
+        Under version 2 every message carries the export's id, and the caller may cancel it.
+        """
         v2 = self.shared.protocol == 2
 
         def tagged(message: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -310,10 +419,9 @@ class ProcessInstance(GuestInstance):
         while True:
             received = self.receive(deadline)
             if isinstance(received, Cancel):
-                if received.id == number and not cancelled:
+                if v2 and not cancelled:
                     cancelled = True
-                    if v2:
-                        self.shared.send({"cancel": number})
+                    self.shared.send({"cancel": number})
                 continue
             message = received if isinstance(received, dict) else {}
             if v2 and message.get("id") != number:
@@ -339,23 +447,106 @@ class ProcessInstance(GuestInstance):
             try:
                 if cancelled and call is not None:
                     raise ValueError("the guest call was cancelled")
-                if call == "provide":
-                    self.host.provide(text(message, "key"), message.get("value"))
-                    result: JsonValue = None
-                elif call == "view":
-                    result = self.host.view(text(message, "key"))
-                elif call == "invoke":
-                    result = self.host.invoke(
-                        text(message, "key"), text(message, "method"), message.get("args")
-                    )
-                else:
-                    raise Fault(f"unexpected message from guest: {text_of(received)}", True)
+                result = self.answer(call, message)
                 reply = {"result": result}
             except Fault:
                 raise
             except Exception as error:
                 reply = {"error": str(error)}
             self.shared.send(tagged(reply))
+
+    def answer(self, call: JsonValue, message: dict[str, JsonValue]) -> JsonValue:
+        """Run one host call of the guest."""
+        if call == "provide":
+            self.host.provide(text(message, "key"), message.get("value"))
+            return None
+        if call == "view":
+            return self.host.view(text(message, "key"))
+        if call == "invoke":
+            return self.host.invoke(
+                text(message, "key"), text(message, "method"), message.get("args")
+            )
+        raise Fault(f"unexpected message from guest: {text_of(message)}", True)
+
+    def read_loop(self) -> None:
+        """Hand each message of a version 3 guest to what waits for it."""
+        while True:
+            received = self.shared.incoming.get()
+            if isinstance(received, Message):
+                self.dispatch(received.value)
+            elif isinstance(received, Cancel):
+                with self.pending_lock:
+                    pending = self.pending.get(received.id)
+                    if pending is not None and not pending.cancelled:
+                        pending.cancelled = True
+                        self.shared.send({"cancel": received.id})
+            else:
+                assert isinstance(received, Closed)
+                # the pipe threads killed the guest for this reason; it is theirs to report
+                self.close_exchanges(Fault(received.reason or str(exited()), False))
+                return
+
+    def dispatch(self, message: JsonValue) -> None:
+        """Hand one message to the export or host call it belongs to."""
+        obj = message if isinstance(message, dict) else {}
+        if "call" in obj:
+            reply: dict[str, JsonValue]
+            try:
+                reply = {"result": self.answer(obj["call"], obj)}
+            except Fault as fault:
+                self.shared.kill(ExitCause.KILLED, str(fault))
+                self.close_exchanges(fault)
+                return
+            except Exception as error:
+                reply = {"error": str(error)}
+            for key in ("seq", "id"):
+                if key in obj:
+                    reply[key] = obj[key]
+            self.shared.send(reply)
+            return
+        identity = obj.get("id")
+        if type(identity) is not int:
+            self.shared.kill(ExitCause.KILLED, f"unexpected message from guest: {text_of(message)}")
+            self.close_exchanges(Fault(f"unexpected message from guest: {text_of(message)}", True))
+            return
+        with self.pending_lock:
+            pending = self.pending.get(identity)
+            if pending is None:
+                return
+            if "output" in obj:
+                value = obj["output"]
+                pending.output = value.encode("utf-8") if isinstance(value, str) else b""
+                return
+            if "done" not in obj:
+                self.shared.kill(
+                    ExitCause.KILLED, f"unexpected message from guest: {text_of(message)}"
+                )
+                self.close_exchanges(
+                    Fault(f"unexpected message from guest: {text_of(message)}", True)
+                )
+                return
+            del self.pending[identity]
+        status = i32(obj["done"], 1)
+        if pending.cancelled:
+            result: bytes | Fault | ValueError = ValueError("the guest call was cancelled")
+        elif status == 0:
+            result = pending.output
+        elif pending.output:
+            result = ValueError(pending.output.decode("utf-8", errors="replace"))
+        else:
+            result = ValueError(f"guest failed with status {status}")
+        pending.finish(result)
+        pending.arrived.set()
+
+    def close_exchanges(self, fault: Fault) -> None:
+        """End every exchange: the guest is gone for ``fault``."""
+        with self.pending_lock:
+            if self.closed is None:
+                self.closed = fault
+            for pending in self.pending.values():
+                pending.finish(fault)
+            self.pending.clear()
+            self.shared.reap()
 
     def receive(self, deadline: float | None) -> JsonValue | Cancel:
         """Wait for the guest's next message, or a cancellation, until ``deadline``."""
@@ -375,9 +566,10 @@ class ProcessInstance(GuestInstance):
 
     def fault(self, fault: Fault) -> ValueError:
         """Break the instance; its exit report is published before the error is raised."""
-        self.broken = True
+        self.broken = ValueError(str(fault))
         if fault.kill:
             self.shared.kill(ExitCause.KILLED, str(fault))
+        self.close_exchanges(fault)
         self.shared.reap()
         return ValueError(str(fault))
 
