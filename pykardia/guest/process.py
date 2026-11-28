@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import contextlib
-import io
 import itertools
 import sys
 import time
@@ -46,7 +45,7 @@ class Channel(Host):
         self.replies: dict[int, queue.Queue[JsonValue]] = {}
         self.replies_lock: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
 
-    def detached(self) -> Channel:
+    def detached(self) -> Host:
         """Return a host of no export: under version 3 it reaches the host from anywhere."""
         if self.queue is None:
             return _Unreachable()
@@ -191,20 +190,32 @@ EOF: JsonValue = {"__eof__": True}
 """Queued when stdin closes; compared by identity."""
 
 
-class _Unreachable(Channel):
+class _Unreachable(Host):
     """The host of a version 1 guest kept past its export: nothing carries a call."""
-
-    def __init__(self) -> None:
-        """Share no stream."""
-        super().__init__(io.BytesIO(b""), io.BytesIO())
 
     def is_detached(self) -> bool:
         """Report that this host reaches the host outside an export."""
         return True
 
-    def request(self, message: dict[str, JsonValue]) -> bytes:
+    def _refuse(self) -> Error:
+        """Return the error of a call nothing carries."""
+        return Error("this guest has no channel to its host outside an export")
+
+    def log(self, level: Level, text: str) -> None:
         """Refuse the call: the host cannot be reached here."""
-        raise Error("this guest has no channel to its host outside an export")
+        raise self._refuse()
+
+    def provide(self, key: str, value: JsonValue) -> None:
+        """Refuse the call: the host cannot be reached here."""
+        raise self._refuse()
+
+    def view(self, key: str) -> JsonValue:
+        """Refuse the call: the host cannot be reached here."""
+        raise self._refuse()
+
+    def invoke(self, key: str, method: str, args: JsonValue) -> JsonValue:
+        """Refuse the call: the host cannot be reached here."""
+        raise self._refuse()
 
 
 def serve(guest: type[Guest[C]]) -> None:
@@ -332,7 +343,7 @@ def run_call(
     runtime: Runtime[C], channel: Channel, calls: _Calls, identity: int, input_bytes: bytes
 ) -> None:
     """Run one ``call`` export on its thread and report its end."""
-    host = channel.detached()
+    host = channel._shared()
     host.id = identity
     CANCELLATION.begin(identity)
     try:

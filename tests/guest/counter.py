@@ -1,12 +1,21 @@
 """A typed Python guest used unchanged by every exported transport."""
 
-import threading
+import contextlib
 import time
 from dataclasses import dataclass
 
 from typing_extensions import Self
 
 from pykardia.guest import Error, Guest, Host, JsonValue, Level, Meta, Request, serve
+
+
+def _lock() -> contextlib.AbstractContextManager[object]:
+    """Return a lock where threads exist, and a no-op guard where they do not."""
+    try:
+        import threading
+    except ImportError:
+        return contextlib.nullcontext()
+    return threading.Lock()
 
 
 @dataclass
@@ -24,7 +33,8 @@ class Counter(Guest[CounterConfig]):
     def __init__(self, count: int) -> None:
         """Retain this instance's mutable counter and the events it received."""
         self.count = count
-        self.lock = threading.Lock()
+        # a no-op on the single-threaded WASM transport; a real lock elsewhere
+        self.lock: contextlib.AbstractContextManager[object] = _lock()
         self.events: list[tuple[str, JsonValue]] = []
         self.detached: Host | None = None
 

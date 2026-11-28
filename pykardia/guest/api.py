@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import threading
+import contextlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import IntEnum
@@ -49,24 +49,41 @@ class Request:
 
 
 class Cancellation:
-    """The running export (0: none) and whether its host cancelled it; one per thread."""
+    """The running export (0: none) and whether its host cancelled it; one per thread.
+
+    A WASM guest runs one export at a time and has no threading module, so its
+    cancellation lives in a single slot there; a process guest keeps one per thread.
+    """
 
     def __init__(self) -> None:
         """Start with no export running and none cancelled."""
-        self.local = threading.local()
-        self.lock = threading.Lock()
         self.cancelled: set[int] = set()
+        self.current = 0
+        self.threads = None
+        self.lock: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+        try:
+            import threading
+        except ImportError:
+            return
+        self.threads = threading.local()
+        self.lock = threading.Lock()
 
     def begin(self, identity: int) -> None:
         """Run export ``identity`` on this thread, not cancelled yet."""
-        self.local.identity = identity
-        self.local.cancelled = False
+        if self.threads is None:
+            self.current = identity
+            return
+        self.threads.identity = identity
 
     def end(self) -> None:
         """Leave the export of this thread."""
+        if self.threads is None:
+            self.current = 0
+            return
+        identity = self.threads.identity
         with self.lock:
-            self.cancelled.discard(self.local.identity)
-        self.local.identity = 0
+            self.cancelled.discard(identity)
+        self.threads.identity = 0
 
     def cancel(self, identity: int) -> None:
         """Cancel export ``identity``; its thread sees it on its next check."""
@@ -75,7 +92,7 @@ class Cancellation:
 
     def is_cancelled(self) -> bool:
         """Report whether the export running on this thread was cancelled."""
-        identity = getattr(self.local, "identity", 0)
+        identity = self.current if self.threads is None else getattr(self.threads, "identity", 0)
         return identity != 0 and identity in self.cancelled
 
 
