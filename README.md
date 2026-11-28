@@ -13,6 +13,8 @@ pykardia 是一个 Python 插件框架，用来组织可动态加载、更新和
 - 使用 YAML/JSON 管理插件，支持配置监听和运行时修改写回。
 - 为独立的插件组隔离服务，按模块变化执行热更新。
 - 加载进程、动态库和 WASM guest，也可以将 Python guest 导出为这三种产物。
+- 导出产物可直接在 [kardia](https://github.com/licyk/kardia)（同一模型的 Rust 实现）上运行，
+  两者共享同一份 `kardia-guest/3` 协议。
 
 ## 开始使用
 

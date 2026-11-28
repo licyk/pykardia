@@ -261,3 +261,30 @@ module = guest.module("plugins/jira")
 
 WASM 与动态库后端没有到运行中 guest 的通道：`emit` 与 detached host 上的调用在那里报错。
 `serve()` 支持版本 1 与 3；版本 2 由宿主侧兼容，与 Rust 的 `kardia-guest` 和 `kardia-hmr` 一致。
+
+## 在 kardia 上运行
+
+这里导出的三种产物都能被 kardia（Rust 实现）直接加载，不需要写胶水代码。两边的约定只有上一节描述的协议本身，`kardia-hmr` 的 crate 文档是它的权威形式。
+
+最省事的验证方式是用 kardia 自带的示例：
+
+```sh
+cargo run -p kardia-hmr --example run_guest -- ./counter \
+    --provides counter --config '{"initial":5}' \
+    --call increment 3 --call increment 1
+```
+
+```json
+{"view":{"initial":5,"imports":{}},"protocol":3,
+ "steps":[{"method":"increment","result":{"ok":8}},{"method":"increment","result":{"ok":9}}],
+ "logs":["Python guest applied 你好"]}
+```
+
+`run_guest` 用真实的 `Loader` 与 `Hmr` 加载插件，后端按文件选择：`.wasm` 或 `.wat` 走 wasmtime，带可执行位的是子进程，其余按动态库加载。`--replace <file>` 会把该文件移到插件自己的路径上并在同一次运行中经 HMR 热重载，因此重载行为也能直接观察。
+
+两个前提：
+
+- **进程产物**的 shebang 指向构建时使用的解释器，目标机器上必须有该路径的 Python。
+- **动态库产物**要求宿主进程里有一套带 `_cffi_backend` 的 Python。宿主不是 Python 进程时（例如 Rust 测试），把构建所用解释器的 site-packages 放进 `PYTHONPATH` 即可。
+
+`tests/guest/test_kardia_interop.py` 覆盖了这条路径：它构建 kardia 的 `run_guest`，再让上面三种产物依次通过真实加载器，包括热重载。没有设置 `PYKARDIA_KARDIA` 时该测试跳过，所以本地跑全量测试不需要 kardia 检出；CI 会检出 `licyk/kardia` 并设置它。

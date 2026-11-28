@@ -20,7 +20,7 @@ pykardia 把应用拆成插件。每个插件拥有配置和资源，可以提�
 3. [配置应用](configuration.md)：条目、分组、隔离、include、表达式和写回。
 4. [常用服务](resources.md)：计时器、文件监听、事件、控制台日志。
 5. [热更新](hot-reload.md)：监听文件、手动更新模块以及处理失败。
-6. [Guest 开发](guests.md)：SDK、三种导出、宿主加载和部署条件。
+6. [Guest 开发](guests.md)：SDK、三种导出、进程协议、在 kardia 上运行，以及部署条件。
 
 需要查询接口时使用 [API 参考](api.md)，遇到问题时查看 [故障排查](troubleshooting.md)。
 
