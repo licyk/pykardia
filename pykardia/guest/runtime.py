@@ -32,6 +32,12 @@ class Runtime(Generic[C]):
         self.guest = guest
         self.instance: Guest[C] | None = None
 
+    def applied(self) -> Guest[C]:
+        """The running instance; an export before `apply` is an error."""
+        if self.instance is None:
+            raise Error("the guest has not been applied")
+        return self.instance
+
     def dispatch(self, export: str, host: Host, input: bytes) -> tuple[int, bytes | None]:
         """Run one export and translate Python exceptions into the protocol's status/output."""
         try:
@@ -44,10 +50,12 @@ class Runtime(Generic[C]):
                 return 0, None
             if export == "call":
                 request = from_slice(input, Request)
-                applied = self.instance
-                if applied is None:
-                    raise Error("the guest has not been applied")
-                return 0, dumps(guard(lambda: applied.call(host, request)))
+                return 0, dumps(guard(lambda: self.applied().call(host, request)))
+            if export == "reconfigure":
+                payload = from_slice(input, Input)
+                decoded = config(payload.config, self.guest.Config)
+                guard(lambda: self.applied().reconfigure(host, decoded))
+                return 0, None
             if export == "dispose":
                 instance, self.instance = self.instance, None
                 if instance is not None:

@@ -174,6 +174,15 @@ class Guest(Generic[C], ABC):
         """
         return None
 
+    def reconfigure(self, host: Host, config: C) -> None:
+        """Take a new configuration into this instance, keeping its state.
+
+        The bridge runs this against the instance's lifecycle, never alongside a
+        call, so a plain attribute swap is enough. The default refuses, and the
+        bridge then restarts the guest the way it did before the export existed.
+        """
+        raise Error("this guest cannot be reconfigured")
+
     def dispose(self, host: Host) -> None:
         """Release this guest instance before its transport is closed."""
         return None

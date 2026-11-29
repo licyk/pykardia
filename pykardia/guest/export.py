@@ -33,11 +33,13 @@ EXPORTS = """
 void *cordis_new(void);
 int cordis_meta(void *, const HostApi *);
 int cordis_apply(void *, const HostApi *, size_t);
+int cordis_reconfigure(void *, const HostApi *, size_t);
 int cordis_call(void *, const HostApi *, size_t);
 void cordis_dispose(void *, const HostApi *);
 void *kardia_new(void);
 int kardia_meta(void *, const HostApi *);
 int kardia_apply(void *, const HostApi *, size_t);
+int kardia_reconfigure(void *, const HostApi *, size_t);
 int kardia_call(void *, const HostApi *, size_t);
 void kardia_dispose(void *, const HostApi *);
 """

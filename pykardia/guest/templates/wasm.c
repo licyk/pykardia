@@ -119,6 +119,8 @@ __attribute__((export_name("cordis_meta")))
 int cordis_meta(void) { return dispatch("meta", 0); }
 __attribute__((export_name("cordis_apply")))
 int cordis_apply(int length) { return dispatch("apply", length); }
+__attribute__((export_name("cordis_reconfigure")))
+int cordis_reconfigure(int length) { return dispatch("reconfigure", length); }
 __attribute__((export_name("cordis_call")))
 int cordis_call(int length) { return dispatch("call", length); }
 __attribute__((export_name("cordis_dispose")))
@@ -129,6 +131,7 @@ int kardia_meta(void) { return cordis_meta(); }
 __attribute__((export_name("kardia_apply")))
 int kardia_apply(int length) { return cordis_apply(length); }
 __attribute__((export_name("kardia_call")))
+int kardia_reconfigure(int length) { return cordis_reconfigure(length); }
 int kardia_call(int length) { return cordis_call(length); }
 __attribute__((export_name("kardia_dispose")))
 void kardia_dispose(void) { cordis_dispose(); }

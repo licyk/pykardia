@@ -110,6 +110,11 @@ def install(ffi: FFI, guest: type[Guest[object]]) -> None:
         return dispatch(state, api, "apply", length)
 
     @ffi.def_extern()
+    def cordis_reconfigure(state: object, api: HostApi, length: int) -> int:
+        """Hand a new configuration to the running instance, keeping its state."""
+        return dispatch(state, api, "reconfigure", length)
+
+    @ffi.def_extern()
     def cordis_call(state: object, api: HostApi, length: int) -> int:
         """Call the current instance and translate errors into ABI output."""
         return dispatch(state, api, "call", length)
@@ -138,6 +143,11 @@ def install(ffi: FFI, guest: type[Guest[object]]) -> None:
     def kardia_apply(state: object, api: HostApi, length: int) -> int:
         """Apply, as cordis_apply does."""
         return cordis_apply(state, api, length)
+
+    @ffi.def_extern()
+    def kardia_reconfigure(state: object, api: HostApi, length: int) -> int:
+        """Reconfigure, as cordis_reconfigure does."""
+        return cordis_reconfigure(state, api, length)
 
     @ffi.def_extern()
     def kardia_call(state: object, api: HostApi, length: int) -> int:
