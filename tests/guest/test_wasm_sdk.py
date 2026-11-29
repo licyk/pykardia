@@ -1,6 +1,7 @@
 """Compile the same typed Python guest into a bare-WASM module and exercise its ABI."""
 
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,3 +96,23 @@ class WasmSdkTests(test_process_sdk.ProcessSdkTests):
             Path(os.environ["PYKARDIA_PYTHON_BUILD"]),
             Path(os.environ["PYKARDIA_WASI_SDK"]),
         )
+
+
+class WasmTemplateTests(unittest.TestCase):
+    """The C template itself, checked without the WASI toolchain."""
+
+    def test_every_export_name_matches_the_function_it_is_on(self) -> None:
+        """An export_name attribute that names a neighbour is a dispatch bug.
+
+        The linker does not care that `kardia_call` lost its attribute: the
+        symbol then exports under the wrong name, and a call reaches the wrong
+        export at runtime. Reading the template catches that before a build.
+        """
+        template = Path(__file__).resolve().parents[2] / "pykardia/guest/templates/wasm.c"
+        source = template.read_text(encoding="utf-8")
+        # each attribute, then the definition on the line after it
+        pairs = re.findall(r'export_name\("([a-z_]+)"\)\)\)\n\s*\w+\s+\**([a-z_]+)\(', source)
+        self.assertTrue(pairs, "the template exports nothing")
+        for name, function in pairs:
+            self.assertEqual(name, function, f"{function} exports under {name}")
+        self.assertEqual(len(pairs), len(set(pairs)), "two attributes name one definition")

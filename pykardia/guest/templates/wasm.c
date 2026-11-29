@@ -130,8 +130,9 @@ __attribute__((export_name("kardia_meta")))
 int kardia_meta(void) { return cordis_meta(); }
 __attribute__((export_name("kardia_apply")))
 int kardia_apply(int length) { return cordis_apply(length); }
-__attribute__((export_name("kardia_call")))
+__attribute__((export_name("kardia_reconfigure")))
 int kardia_reconfigure(int length) { return cordis_reconfigure(length); }
+__attribute__((export_name("kardia_call")))
 int kardia_call(int length) { return cordis_call(length); }
 __attribute__((export_name("kardia_dispose")))
 void kardia_dispose(void) { cordis_dispose(); }
