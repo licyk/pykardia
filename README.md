@@ -31,9 +31,10 @@ python -m pip install pykardia
 python examples/provider_consumer.py
 ```
 
-也可以启动配置驱动的应用：
+基础安装只依赖 typing-extensions，支持核心 API、进程 guest 及其导出。启动配置驱动的应用需要宿主依赖：
 
 ```sh
+python -m pip install 'pykardia[host]'
 pykardia examples/pykardia.yml
 ```
 

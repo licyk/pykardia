@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -45,6 +46,56 @@ async def cli(command: list[str], directory: Path, environment: dict[str, str]) 
             await process.communicate()
 
 
+async def process_guest(python: Path, work: Path, environment: dict[str, str]) -> None:
+    """Negotiate the current protocol and call the counter from an installed base package."""
+    process = await asyncio.create_subprocess_exec(
+        str(python),
+        "-I",
+        "counter.py",
+        cwd=work,
+        env=environment,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    assert process.stdin and process.stdout
+    writer, reader = process.stdin, process.stdout
+
+    def send(record: dict[str, object]) -> None:
+        """Write a host request or callback reply to the guest."""
+        writer.write(json.dumps(record).encode() + b"\n")
+
+    async def request(identity: int, name: str, payload: dict[str, object]) -> object:
+        """Complete an export, acknowledging the counter's service registration."""
+        send({"id": identity, "export": name, "input": payload})
+        output = None
+        while True:
+            record = json.loads(await reader.readline())
+            assert record["id"] == identity, record
+            if record.get("call") == "provide":
+                send({"seq": record["seq"], "result": None})
+            if "output" in record:
+                output = json.loads(record["output"])
+            if "done" in record:
+                assert record["done"] == 0, record
+                return output
+
+    try:
+        async with async_timeout.timeout(15):
+            send({"export": "hello", "input": {"protocol": "kardia-guest/3"}})
+            assert json.loads(await reader.readline()) == {"ready": "kardia-guest/3"}
+            await request(1, "apply", {"config": {"initial": 4}, "imports": {}})
+            assert (
+                await request(2, "call", {"key": "counter", "method": "increment", "args": 3}) == 7
+            )
+            await request(3, "dispose", {})
+            writer.close()
+            assert await process.wait() == 0
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 def main() -> None:
     """Build isolated Python environments and validate wheel and sdist independently."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -76,6 +127,7 @@ def main() -> None:
             }
             runtime["PATH"] = str(bin_dir)
             runtime["PYTHONNOUSERSITE"] = "1"
+            asyncio.run(process_guest(python, work, runtime))
             subprocess.run(
                 [
                     str(python),
@@ -92,23 +144,27 @@ import sys
 import zipfile
 import pykardia
 import pykardia.guest.export
-import pykardia.guest.wasm_build
 import pykardia.prelude
 assert shutil.which("cargo") is None
 assert shutil.which("kardia") is None
 assert importlib.util.find_spec("kardia") is None
 metadata = importlib.metadata.distribution("pykardia")
 assert metadata.metadata["Name"] == "pykardia"
+base_requirements = [r for r in metadata.requires if ";" not in r]
+assert len(base_requirements) == 1 and base_requirements[0].startswith("typing-extensions<")
 assert {entry.name for entry in metadata.entry_points if entry.group == "console_scripts"} == {
     "pykardia"
 }
 assert pathlib.Path(pykardia.__file__).is_relative_to(pathlib.Path(sys.prefix))
-assert pykardia.catalog().get("include") is not None
+assert pykardia.Context().fiber()
+for module in ("yaml", "watchdog", "wasmtime", "cffi"):
+    assert importlib.util.find_spec(module) is None
+assert not {"pykardia.hmr", "pykardia.fs", "pykardia.include"} & sys.modules.keys()
 assert importlib.metadata.version("pykardia") == pykardia.__version__
 template = pathlib.Path(pykardia.guest.export.__file__).with_name("templates") / "wasm.c"
 assert template.is_file()
 pykardia.guest.export.export_process(pathlib.Path("counter.py"), "Counter", pathlib.Path("counter"))
-pathlib.Path("counter.py").unlink()
+pathlib.Path("counter.py").rename("source.py")
 with zipfile.ZipFile("counter") as bundle:
     assert b"MIT License" in bundle.read("LICENSES/pykardia-guest-LICENSE-MIT")
     assert b"Apache License" in bundle.read("LICENSES/pykardia-guest-LICENSE-APACHE")
@@ -130,14 +186,40 @@ print("Installed", pykardia.__version__, pykardia.__file__)
                 env=runtime,
                 check=True,
             )
-            asyncio.run(
-                cli(
-                    [str(bin_dir / ("pykardia.exe" if sys.platform == "win32" else "pykardia"))],
-                    work,
-                    runtime,
+            command = str(bin_dir / ("pykardia.exe" if sys.platform == "win32" else "pykardia"))
+            for entry in ([command], [str(python), "-m", "pykardia"]):
+                missing = subprocess.run(
+                    entry, cwd=work, env=runtime, capture_output=True, text=True
                 )
+                assert missing.returncode == 1 and "pykardia[host]" in missing.stderr
+                assert "Traceback" not in missing.stderr
+            subprocess.run(
+                [str(python), "-m", "pip", "install", f"{artifact.resolve()}[host]"], check=True
             )
+            asyncio.run(cli([command], work, runtime))
             asyncio.run(cli([str(python), "-m", "pykardia"], work, runtime))
+            with tempfile.TemporaryDirectory(prefix="pykardia-export-") as export_dir:
+                export_env = Path(export_dir)
+                venv.EnvBuilder(with_pip=True, symlinks=sys.platform != "win32").create(export_env)
+                export_python = export_env / bin_dir.name / python.name
+                subprocess.run(
+                    [str(export_python), "-m", "pip", "install", f"{artifact.resolve()}[export]"],
+                    check=True,
+                )
+                subprocess.run(
+                    [
+                        str(export_python),
+                        "-I",
+                        "-m",
+                        "pykardia.guest.export",
+                        "dylib",
+                        "source.py",
+                        "Counter",
+                        "counter.so",
+                    ],
+                    cwd=work,
+                    check=True,
+                )
             print(
                 f"Accepted {artifact.name}: imports, process export, licenses, CLI, WAT, SIGINT",
                 flush=True,

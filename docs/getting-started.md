@@ -18,8 +18,9 @@ python -m pip install .
 python -c 'import pykardia; print(pykardia.__version__)'
 ```
 
-这会安装核心功能以及配置解析、文件监听和 WASM 宿主所需的依赖。
-需要导出动态库 guest 时，改用 `python -m pip install '.[export]'`。
+基础安装只依赖 typing-extensions，支持核心 API 和进程 guest。
+配置驱动的 CLI、文件监听、配置解析及 WASM 宿主使用 `python -m pip install '.[host]'`。
+需要导出动态库或 WASM guest 时，使用 `python -m pip install '.[export]'`。
 
 ## 第一个插件
 

@@ -143,6 +143,7 @@ python -m pykardia.guest.export dylib examples/guest_counter.py Counter /tmp/pyk
 C 编译器。首次执行会下载并编译工具链，可能耗时较长：
 
 ```sh
+python -m pip install '.[export]'
 python scripts/build_wasi.py /tmp/pykardia-wasi
 python -m pykardia.guest.export wasm examples/guest_counter.py Counter /tmp/pykardia-example-counter.wasm \
   --python-source /tmp/pykardia-wasi/Python-3.11.12 \

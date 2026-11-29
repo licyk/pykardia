@@ -8,7 +8,7 @@
 在激活的虚拟环境中执行：
 
 ```sh
-python -m pip install .
+python -m pip install '.[host]'
 python -c 'import pykardia; print(pykardia.__file__)'
 python -m pykardia examples/pykardia.yml
 ```

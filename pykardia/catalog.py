@@ -1,7 +1,5 @@
 """Unified catalog for built-in plugins and their original Cordis package aliases."""
 
-from pykardia.fs import FsPlugin
-from pykardia.include import IncludePlugin
 from pykardia.loader import Catalog, builtins
 from pykardia.logger_console import ConsolePlugin
 from pykardia.timer import TimerPlugin
@@ -9,6 +7,9 @@ from pykardia.timer import TimerPlugin
 
 def catalog() -> Catalog:
     """Create a fresh catalog with all built-ins and no implicit HMR module graph."""
+    from pykardia.fs import FsPlugin
+    from pykardia.include import IncludePlugin
+
     result = builtins()
     result.register(TimerPlugin).alias("@cordisjs/plugin-timer", "timer")
     result.register(ConsolePlugin).alias("@cordisjs/plugin-logger-console", "logger-console")

@@ -1,6 +1,6 @@
 """PyKardia: revertible effects and reactive services."""
 
-from pykardia import fs, guest, hmr, include, loader, logger_console, prelude, timer
+from pykardia import guest, loader, logger_console, prelude, timer
 from pykardia.catalog import catalog
 from pykardia.core import (
     AccessError,
@@ -124,11 +124,8 @@ __all__: list[str] = [
     "__version__",
     "catalog",
     "decode",
-    "fs",
     "guest",
-    "hmr",
     "hyphenate",
-    "include",
     "loader",
     "logger_console",
     "merge_shallow",

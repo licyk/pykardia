@@ -121,6 +121,13 @@ jobs:
           path: ${{ runner.temp }}/pykardia-wasi
           key: wasi25-cpython31112-${{ runner.os }}-${{ hashFiles('scripts/build_wasi.py') }}
       - run: python scripts/build_wasi.py '${{ runner.temp }}/pykardia-wasi'
+      - name: Export a WASM guest with only the export extra
+        run: |
+          uv venv "$RUNNER_TEMP/export"
+          uv pip install --python "$RUNNER_TEMP/export/bin/python" ".[export]"
+          cd "$RUNNER_TEMP"
+          export/bin/python -I -m pykardia.guest.export wasm "$GITHUB_WORKSPACE/examples/guest_counter.py" Counter counter.wasm \
+            --python-source "$PYKARDIA_PYTHON_SOURCE" --python-build "$PYKARDIA_PYTHON_BUILD" --wasi-sdk "$PYKARDIA_WASI_SDK"
       - run: python -m unittest tests.guest.test_wasm_sdk -v
 
   kardia-interop:

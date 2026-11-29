@@ -12,9 +12,9 @@ from pathlib import Path
 import async_timeout
 
 import pykardia
-from pykardia.cli import GuestFiles, Plugins
 from pykardia.guest.export import export_dylib
 from pykardia.hmr import ModuleGraph
+from pykardia.host_cli import GuestFiles, Plugins
 from tests.hmr.wat import greeter
 
 

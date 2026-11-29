@@ -227,7 +227,9 @@ def serve(guest: type[Guest[C]]) -> None:
     after the calls in flight; an event the host sends is delivered as it comes. Any other
     host is served protocol version 1.
     """
-    channel = Channel(sys.stdin.buffer, sys.stdout.buffer)
+    # A v3 listener may still be reading at shutdown. Its private buffer keeps the
+    # interpreter free to finalize sys.stdin after the final dispose response.
+    channel = Channel(open(sys.stdin.fileno(), "rb", closefd=False), sys.stdout.buffer)
     runtime = Runtime(guest)
     with contextlib.redirect_stdout(sys.stderr):
         try:
