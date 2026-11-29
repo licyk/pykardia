@@ -129,7 +129,7 @@
   ],
   [
     "meta_trap",
-    "error while executing at wasm backtrace:\n    0:     0x29 - <unknown>!<wasm function 0>: wasm trap: wasm `unreachable` instruction executed"
+    "error while executing at wasm backtrace:\n    0:     0x29 - <unknown>!<wasm function 0>: wasm trap: wasm `unreachable` instruction executed\n"
   ],
   [
     "no_memory",
