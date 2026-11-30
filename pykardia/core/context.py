@@ -19,8 +19,8 @@ from pykardia.core.events import (
     Event,
     Listener,
     UpdateHook,
+    dispatch,
     dispatch_parallel,
-    finish_listener,
     listeners_for,
 )
 from pykardia.core.fiber import Fiber
@@ -90,6 +90,16 @@ class Context:
     def fiber(self) -> Fiber:
         """Return the owning fiber with its own scope, rather than this derived scope."""
         return Fiber.of(self._root, self._fiber)
+
+    def fiber_of(self, identity: FiberId) -> Fiber | None:
+        """Look up a fiber until its instantiation has been removed."""
+        return self._root.read(
+            lambda state: (
+                self._root.fiber_at(identity, fiber.scope)
+                if (fiber := state.fibers.get(identity)) is not None and not fiber.removed
+                else None
+            )
+        )
 
     def isolate(self, key: str) -> Context:
         """Derive a context assigning this key a fresh private realm."""
@@ -403,32 +413,11 @@ class Context:
 
     def emit(self, event: Event[Output]) -> None:
         """Call synchronous listeners now and start asynchronous listeners without awaiting."""
-        erased = cast(Event[object], event)
-        for entry in listeners_for(self, erased):
-            if entry.removed:
-                continue
-            if entry.asynchronous:
-                self._root.driver.spawn(
-                    finish_listener(cast(Awaitable[object], entry.callback(erased)))
-                )
-            else:
-                try:
-                    entry.callback(erased)
-                except Exception as error:
-                    self.logger().log_error(error)
+        dispatch(self, cast(Event[object], event), bail=False)
 
     def bail(self, event: Event[Output]) -> Output | None:
-        """Stop at the first synchronous bailing output while starting asynchronous callbacks."""
-        erased = cast(Event[object], event)
-        for entry in listeners_for(self, erased):
-            if entry.removed:
-                continue
-            output = entry.callback(erased)
-            if entry.asynchronous:
-                self._root.driver.spawn(finish_listener(cast(Awaitable[object], output)))
-            elif event.is_bailed(cast(Output, output)):
-                return cast(Output, output)
-        return None
+        """Return the first bailing value while reporting failures to each listener's owner."""
+        return cast(Output | None, dispatch(self, cast(Event[object], event), bail=True))
 
     async def serial(self, event: Event[Output]) -> Output | None:
         """Await listeners in registration order until one bails."""
@@ -436,7 +425,7 @@ class Context:
         for entry in listeners_for(self, erased):
             if entry.removed:
                 continue
-            output = entry.callback(erased)
+            output = entry.invoke(erased)
             if entry.asynchronous:
                 output = await cast(Awaitable[object], output)
             if event.is_bailed(cast(Output, output)):

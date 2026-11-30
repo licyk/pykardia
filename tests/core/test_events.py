@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import async_timeout
 
-from pykardia import AggregateError, Context, Event, Fiber, JsonValue, PluginDef
+from pykardia import AggregateError, Context, Event, Fiber, JsonValue, Panicked, PluginDef
 
 
 class Ping(Event[None]):
@@ -196,7 +196,8 @@ class EventTests(unittest.IsolatedAsyncioTestCase):
             await self.root.parallel(Session(True))
         self.assertEqual(caught.exception.message, "one or more listeners of event Session failed")
         self.assertEqual(
-            [str(error) for error in caught.exception.errors], ["returned", "raised", "async"]
+            [str(error) for error in caught.exception.errors],
+            ["returned", "panicked: raised", "async"],
         )
         self.assertEqual(done, ["async"])
 
@@ -243,7 +244,42 @@ class EventTests(unittest.IsolatedAsyncioTestCase):
         self.root.on(Ping, lambda event: calls.append(1))
         self.root.emit(Ping())
         self.assertEqual(calls, [1])
-        self.assertEqual(self.root.log_buffer()[0].text, "listener failed")
+        self.assertEqual(self.root.log_buffer()[0].text, "panicked: listener failed")
+
+    async def test_listener_failure_reports_its_owner(self) -> None:
+        """A throwing child leaves the next listener and its emitting parent operational."""
+        reports: list[tuple[Context, Panicked]] = []
+        reported = asyncio.Event()
+
+        class Owned(Event[bool]):
+            """A query whose owner collects callback failures."""
+
+            def on_listener_panic(self, listener: Context, error: Panicked) -> None:
+                """Record which fiber owned the failed listener."""
+                reports.append((listener, error))
+                reported.set()
+
+        async def apply(ctx: Context, config: JsonValue) -> None:
+            """Register an asynchronous callback on a child fiber."""
+
+            async def fail(event: Owned) -> bool:
+                """Raise after the first suspension."""
+                await asyncio.sleep(0)
+                raise RuntimeError("child")
+
+            ctx.on_async(Owned, fail)
+
+        child = self.root.plugin_def(PluginDef.new(apply))
+        await child.settled()
+        self.root.on(Owned, lambda _: True)
+        self.assertTrue(self.root.bail(Owned()))
+        await reported.wait()
+        owner, error = reports[0]
+        self.assertEqual(owner.fiber(), child)
+        self.assertEqual(error.fiber, child.id())
+        self.assertEqual(self.root.fiber_of(child.id()), child)
+        await child.dispose()
+        self.assertIsNone(self.root.fiber_of(child.id()))
 
     async def test_payload_type_identity_across_modes(self) -> None:
         """Concrete event classes keep distinct payloads and optional zero still bails."""

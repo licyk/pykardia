@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TypeVar
 
+from pykardia.core.key import FiberId
+
 E = TypeVar("E", bound=BaseException)
 
 
@@ -53,8 +55,9 @@ class Error(Exception):
 class Panicked(Exception):
     """An explicitly represented panic from a foreign-language callback."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, fiber: FiberId | None = None) -> None:
         """Prefix the contained panic with the reference diagnostic."""
+        self.fiber = fiber
         self.message: str = message
         super().__init__(f"panicked: {message}")
 

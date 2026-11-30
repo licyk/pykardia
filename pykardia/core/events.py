@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
-from pykardia.core.error import AggregateError
+from pykardia.core.error import AggregateError, Panicked
 from pykardia.core.key import Key, RealmId
 from pykardia.core.status import FiberState
 from pykardia.core.value import JsonValue
@@ -21,6 +21,10 @@ Output = TypeVar("Output", covariant=True)
 
 class Event(Generic[Output]):
     """An event dispatched by concrete type, with overridable filtering and bail behavior."""
+
+    def on_listener_panic(self, listener: Context, error: Panicked) -> None:
+        """Report an unawaited callback failure through its registering fiber."""
+        listener.logger().log_error(error)
 
     def filter(self, listener: Context) -> bool:
         """Deliver to every listener unless the event specializes its scope."""
@@ -90,6 +94,37 @@ class Listener:
     asynchronous: bool = False
     removed: bool = False
 
+    def invoke(self, event: Event[object]) -> object:
+        """Attribute callback construction and execution failures to the registration."""
+        try:
+            result = self.callback(event)
+        except Exception as error:
+            raise Panicked(str(error), self.context.fiber_id()) from error
+        if self.asynchronous:
+            return self.resolve(cast(Awaitable[object], result))
+        return result
+
+    async def resolve(self, future: Awaitable[object]) -> object:
+        """Keep ownership of an exception raised after the listener suspends."""
+        try:
+            return await future
+        except Exception as error:
+            raise Panicked(str(error), self.context.fiber_id()) from error
+
+    def report(self, event: Event[object], error: Panicked) -> None:
+        """Offer a failure to the event, isolating a failure of the report hook itself."""
+        try:
+            event.on_listener_panic(self.context, error)
+        except Exception as failure:
+            self.context.logger().log_error(failure)
+
+    async def finish(self, event: Event[object], future: Awaitable[object]) -> None:
+        """Deliver a background listener failure to its event's supervisor."""
+        try:
+            await future
+        except Panicked as error:
+            self.report(event, error)
+
 
 @dataclass
 class UpdateHook:
@@ -112,9 +147,21 @@ def listeners_for(context: Context, event: Event[object]) -> list[Listener]:
     return [entry for entry in entries if event.filter(entry.context)]
 
 
-async def finish_listener(future: Awaitable[object]) -> None:
-    """Drive a fire-and-forget listener while discarding its return value."""
-    await future
+def dispatch(context: Context, event: Event[object], *, bail: bool) -> object:
+    """Dispatch synchronous callbacks now and supervise the asynchronous ones."""
+    for entry in listeners_for(context, event):
+        if entry.removed:
+            continue
+        try:
+            value = entry.invoke(event)
+        except Panicked as error:
+            entry.report(event, error)
+            continue
+        if entry.asynchronous:
+            context._root.driver.spawn(entry.finish(event, cast(Awaitable[object], value)))
+        elif bail and event.is_bailed(value):
+            return value
+    return None
 
 
 async def dispatch_parallel(context: Context, event: Event[object]) -> None:
@@ -124,7 +171,7 @@ async def dispatch_parallel(context: Context, event: Event[object]) -> None:
         if entry.removed:
             continue
         try:
-            value = entry.callback(event)
+            value = entry.invoke(event)
         except Exception as error:
             tasks.append(_ready(error))
         else:
