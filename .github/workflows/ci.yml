@@ -95,10 +95,49 @@ jobs:
       - run: uv pip install --system -e '.[dev]'
       - run: python -m build --installer uv
       - run: python scripts/check_install.py dist
+      - run: python -m build --sdist --installer uv --outdir native/dist native
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-sdist
+          path: native/dist/*.tar.gz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: distributions
           path: dist/
+          if-no-files-found: error
+
+  native-wheels:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, arch: x86_64}
+          - {os: ubuntu-24.04-arm, arch: aarch64}
+          - {os: macos-latest, arch: aarch64}
+          - {os: macos-15-intel, arch: x86_64}
+          - {os: windows-latest, arch: x86_64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: native
+          target: ${{ matrix.arch }}
+          rust-toolchain: 1.99.1
+          manylinux: '2_28'
+          args: --release --locked --out dist
+      - run: python -m pip wheel --no-deps --wheel-dir dist .
+      - run: python scripts/check_host_install.py dist native/dist
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-wheel-${{ matrix.os }}-${{ matrix.arch }}
+          path: native/dist/*.whl
           if-no-files-found: error
 
   wasm-export:

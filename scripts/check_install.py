@@ -157,7 +157,7 @@ assert {entry.name for entry in metadata.entry_points if entry.group == "console
 }
 assert pathlib.Path(pykardia.__file__).is_relative_to(pathlib.Path(sys.prefix))
 assert pykardia.Context().fiber()
-for module in ("yaml", "watchdog", "wasmtime", "cffi"):
+for module in ("yaml", "watchdog", "wasmtime", "pykardia_wasm_native", "cffi"):
     assert importlib.util.find_spec(module) is None
 assert not {"pykardia.hmr", "pykardia.fs", "pykardia.include"} & sys.modules.keys()
 assert importlib.metadata.version("pykardia") == pykardia.__version__
