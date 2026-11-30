@@ -23,7 +23,7 @@ from yaml.events import (
     SequenceStartEvent,
     StreamEndEvent,
 )
-from yaml.tokens import DirectiveToken, ScalarToken
+from yaml.tokens import DirectiveToken
 
 from pykardia.core.config import PathSegment
 from pykardia.core.json import ParseError, Position, json_scalar
@@ -160,11 +160,12 @@ class Reader:
         if isinstance(event, AliasEvent):
             anchored = self.anchors.get(event.anchor)
             if anchored is None:
-                message = (
-                    "unknown alias"
-                    if event.anchor in self.declared
-                    else "while parsing node, found unknown anchor"
-                )
+                if event.anchor in self.declared:
+                    message = "unknown alias"
+                elif event.anchor in re.findall(r"&([\w.-]+)", self.content):
+                    message = f"alias *{event.anchor} must follow its anchor"
+                else:
+                    message = f"unresolved alias: *{event.anchor}"
                 raise ParseError(message, position)
             return deepcopy(anchored)
         if (
@@ -361,41 +362,6 @@ class CoreLoader(parser.BaseLoader):
         token = super().scan_directive()
         if token.name == "YAML":
             token.value = (1, token.value[1])
-        return token
-
-    def scan_block_scalar(self, style: str) -> ScalarToken:
-        """Locate untagged block scalars at content, matching the reference token span."""
-        parent_indent = self.indent
-        token = super().scan_block_scalar(style)
-        mark = token.start_mark
-        source = mark.buffer
-        start = mark.pointer
-        end_header = source.find("\n", start)
-        if end_header < 0:
-            return token
-        header = source[start:end_header]
-        explicit = re.search(r"[1-9]", header.split("#", 1)[0])
-        indent = max(parent_indent, 0) + int(explicit[0]) if explicit else None
-        cursor = end_header + 1
-        while cursor < len(source):
-            end = source.find("\n", cursor)
-            if end < 0:
-                end = len(source)
-            line = source[cursor:end].rstrip("\0\r")
-            if line.strip(" "):
-                width = len(line) - len(line.lstrip(" ")) if indent is None else indent
-                cursor += min(width, len(line) - len(line.lstrip(" ")))
-                position = advance(Position(mark.line + 1, mark.column + 1), source[start:cursor])
-                token.start_mark = Mark(
-                    mark.name,
-                    mark.index + cursor - start,
-                    position.line - 1,
-                    position.column - 1,
-                    source,
-                    cursor,
-                )
-                return token
-            cursor = end + 1
         return token
 
 

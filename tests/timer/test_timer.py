@@ -187,6 +187,22 @@ class TimerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(DELAY.total_seconds() * 2)
         self.assertEqual(calls, [1, 3])
 
+    async def test_dispose_reentrant_throttle(self) -> None:
+        """Disposal cancels a trailing call scheduled inside the leading callback."""
+        calls: list[int] = []
+
+        def callback(value: int) -> None:
+            """Re-enter the schedule during its leading invocation."""
+            calls.append(value)
+            if value == 1:
+                schedule.call(2)
+
+        schedule = self.timer.throttle(DELAY, True, callback)
+        schedule.call(1)
+        await schedule.dispose()
+        await asyncio.sleep(DELAY.total_seconds() * 2)
+        self.assertEqual(calls, [1])
+
     async def test_debounce_latest_args(self) -> None:
         """A burst produces only its most recent argument after the quiet period."""
         done = asyncio.Event()

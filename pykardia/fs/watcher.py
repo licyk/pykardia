@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -16,6 +17,7 @@ from pykardia.core.cleanup import Disposal, Disposer
 from pykardia.core.context import Context
 from pykardia.core.effect import EffectScope
 from pykardia.core.id_table import IdTable
+from pykardia.fs.error import FsCode, FsError
 from pykardia.fs.filter import Filter, Predicate, admits, compile
 from pykardia.fs.native import observer
 
@@ -66,6 +68,18 @@ class Watcher:
         """Normalize the target, start watching its directory and collect the inverse."""
         self._ctx = ctx
         self._path = Path(os.path.abspath(path))
+        if os.name == "posix":
+            try:
+                mode = self._path.lstat().st_mode
+            except FileNotFoundError:
+                pass
+            else:
+                if stat.S_IFMT(mode) in (stat.S_IFIFO, stat.S_IFSOCK, stat.S_IFBLK, stat.S_IFCHR):
+                    raise FsError(
+                        FsCode.NotSupported,
+                        None,
+                        f"cannot watch {self._path}: not a file or directory",
+                    )
         self._is_file = not self._path.is_dir()
         self._base = self._path.parent if self._is_file else self._path
         self._keep: Predicate | None = compile(filter) if isinstance(filter, list) else filter

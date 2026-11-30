@@ -14,7 +14,7 @@ Python 起点为 ce7385c（0.6.0）。全项目冻结的 Rust 参考是 scripts/
 | 完成 | Guest 宿主动作 | 生命周期内注册同步及异步 HostAction，三种传输可调用；进程读取不阻塞，按调用隔离并释放取消的等待者，修正过期取消及 detached 语义。 |
 | 完成 | WASM 与 guest 失败类型 | 公开字节/WAT 构造的 WasmGuest、fuel、epoch 超时、内存限制和 macOS trap 设置；区分 trap、燃料、内存、超时、进程退出/终止、线程失败和业务错误。同一份真实模块验证 host 返回 -1、host-native 立即抛出 OutOfMemory。两种后端并存优先原生；原生包损坏明确报错。 |
 | 完成 | WASM 独立包与验证 | 基础主包保持 py3-none-any，源码构建无需 Cargo；host 与 host-native 分别安装完整宿主，后者无需 Python wasmtime；export 自行声明依赖。构建各平台独立 wheel，测试三种安装和现有 guest 文档。发布时先验证 PyPI 上可安装精确版本的原生包，再发布主包。 |
-| 待办 | Timer、watcher、YAML | 修复 throttle 回调重入丢失尾调用句柄、拒绝不可监听的特殊文件、区分 YAML 前向别名与缺失锚点。 |
+| 完成 | Timer、watcher、YAML | 修复 throttle 回调重入丢失尾调用句柄、拒绝不可监听的特殊文件、区分 YAML 前向别名与缺失锚点。 |
 | 待办 | Fs 与 provider | URL 与目录基准、按作用域和前缀挂载、能力与错误、流和切片、条件/原子写、移动、删除、目录及符号链接；实现本地及内存 provider，共用上游 11 项一致性用例。 |
 | 待办 | 服务键与配置路径 | 使用 std:fs、std:timer、std:hmr，保留插件名称及 loader 键；Resolver 接收条目所在组的 Context；移除旧 base_dir 链及 HMR base；include 持有 provider 至最终写回，CLI 从本地 provider 启动；验证嵌套配置、guest 和 HMR。 |
 | 待办 | HTTP 客户端 | std:http 请求、响应和流、超时、代理与 noProxy、WebSocket、data:、增量事件流及随 owner 释放。 |

@@ -14,7 +14,17 @@ import async_timeout
 from watchdog.events import DirModifiedEvent
 
 from pykardia import Context, JsonValue, Level, PluginDef
-from pykardia.fs import Filter, Fs, FsExt, FsPlugin, Subscription, Watcher, WatchOptions
+from pykardia.fs import (
+    Filter,
+    Fs,
+    FsCode,
+    FsError,
+    FsExt,
+    FsPlugin,
+    Subscription,
+    Watcher,
+    WatchOptions,
+)
 
 
 async def eventually(check: Callable[[], bool]) -> None:
@@ -48,6 +58,15 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
         for watcher in self.watchers:
             self.assertFalse(watcher._observer.is_alive())
         self.temp.cleanup()
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX FIFOs")
+    async def test_fifo_rejected_before_watching(self) -> None:
+        """A native watcher cannot deliver file-content changes for a FIFO."""
+        fifo = self.base / "fifo"
+        os.mkfifo(fifo)
+        with self.assertRaises(FsError) as caught:
+            self.fs.watch(fifo)
+        self.assertIs(caught.exception.code, FsCode.NotSupported)
 
     def file(self, name: str) -> Path:
         """Create an actual file and any required parent directories."""

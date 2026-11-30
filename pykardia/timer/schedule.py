@@ -42,7 +42,8 @@ class Scheduled(Generic[A]):
             if self._disposed:
                 if timer is not None:
                     abort(timer)
-            else:
+            elif timer is not None:
+                # A leading callback may already have scheduled a trailing call.
                 self._timer = timer
 
     def dispose(self) -> Disposal:
