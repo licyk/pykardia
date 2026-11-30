@@ -47,13 +47,13 @@ jobs:
     needs: publish-native
     strategy:
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.os == 'windows-11-arm' && '3.13' || '3.11' }}
       - name: Install the main extra's pinned binary from public PyPI
         shell: bash
         run: |

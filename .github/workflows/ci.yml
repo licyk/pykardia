@@ -119,12 +119,13 @@ jobs:
           - {os: macos-latest, arch: aarch64}
           - {os: macos-15-intel, arch: x86_64}
           - {os: windows-latest, arch: x86_64}
+          - {os: windows-11-arm, arch: aarch64, python: "3.13"}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python || '3.11' }}
       - uses: PyO3/maturin-action@v1
         with:
           working-directory: native
