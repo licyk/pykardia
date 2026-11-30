@@ -9,7 +9,9 @@ from typing import TypeAlias
 
 from pykardia.core.config import Issue
 from pykardia.core.plugin import Inject
+from pykardia.core.recovery import RecoveryPolicy
 from pykardia.core.value import JsonValue, json_equal
+from pykardia.loader.recovery import read_recovery, recovery_issues
 
 SEP = ":"
 EXPR_KEY = "__jsExpr"
@@ -36,6 +38,7 @@ class EntryOptions:
     name: str
     config: JsonValue
     group: bool
+    recovery: RecoveryPolicy | str
     disabled: Disabled | None
     inject: Inject
     intercept: dict[str, JsonValue]
@@ -55,6 +58,7 @@ class EntryOptions:
             id=identifier if isinstance(identifier, str) else "",
             name=name if isinstance(name, str) else "",
             config=deepcopy(mapping.get("config")),
+            recovery=read_recovery(mapping.get("recovery")),
             group=mapping.get("group") is True,
             disabled=source
             if source is not None
@@ -152,6 +156,7 @@ def validate_options(options: JsonValue, deep: bool) -> list[Issue]:
     check("inject", "an array or an object", lambda value: isinstance(value, list) or plain(value))
     check("intercept", "an object", plain)
     check("isolate", "an object", plain)
+    issues.extend(recovery_issues(options.get("recovery")))
     identifier = options.get("id")
     if isinstance(identifier, str) and SEP in identifier:
         issues.append(Issue(f'id must not contain "{SEP}"', ["id"]))

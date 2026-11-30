@@ -18,6 +18,7 @@ from pykardia.core.events import ConfigCommitted, PluginRemoved, StatusChanged
 from pykardia.core.fiber import Fiber
 from pykardia.core.key import RealmId
 from pykardia.core.plugin import Inject, PluginDef
+from pykardia.core.recovery import RecoveryHandler, RecoveryPolicy
 from pykardia.core.runtime import Completion
 from pykardia.core.service import Service
 from pykardia.core.status import FiberState
@@ -78,6 +79,7 @@ class Loader(Service):
         """Create an installed loader's initial in-memory records and root tree."""
         self._ctx = ctx
         self._resolver = resolver
+        self._handlers: dict[str, RecoveryPolicy] = {}
         self._state = LoaderState()
         self._lock = threading.RLock()
         self._pending = 0
@@ -145,6 +147,19 @@ class Loader(Service):
     def context(self) -> Context:
         """Return the loader service's definition context."""
         return self._ctx
+
+    def register_recovery_handler(self, name: str, handler: RecoveryHandler) -> None:
+        """Register a host decision selectable in entry recovery options."""
+        self._handlers[name] = RecoveryPolicy.host(handler)
+
+    def _policy(self, option: RecoveryPolicy | str) -> RecoveryPolicy:
+        """Resolve a named host handler at entry creation or policy replacement."""
+        if isinstance(option, RecoveryPolicy):
+            return option
+        try:
+            return self._handlers[option]
+        except KeyError:
+            raise ValueError(f"unknown recovery handler: {option}") from None
 
     def set_logs(self, enabled: bool) -> None:
         """Enable or disable entry apply/unload messages."""
@@ -711,14 +726,17 @@ class Loader(Service):
                 return
             admitted, failures = self._state.admit(entry, ctx)
             data = self._state.entries[entry]
-            intercept, config = data.intercept, data.read().config
+            intercept, options = data.intercept, data.read()
         for error in failures:
             self.report(entry, error)
         if not admitted:
             return
         self.show_log(entry, "apply")
         try:
-            inner = ctx.extend_with(intercept).plugin_def(definition, config)
+            policy = self._policy(options.recovery)
+            inner = ctx.extend_with(intercept).plugin_def(definition, options.config)
+            if policy.handler is not None:
+                inner.set_recovery(policy)
             with self._lock:
                 self._state.inner_fibers[inner.id()] = entry
                 data.inner = inner
@@ -789,6 +807,9 @@ class Loader(Service):
         if not admitted:
             self.dispose_fiber(entry, inner)
             return
+        if "recovery" in diff:
+            inner.set_recovery(RecoveryPolicy())
+            inner.set_recovery(self._policy(options.recovery))
         if "config" not in diff and not options.group:
             return
         config = options.config
