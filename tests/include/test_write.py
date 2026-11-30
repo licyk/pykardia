@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 
 from pykardia import Level
-from pykardia.include import IncludePlugin
 from pykardia.include.yaml import parse
 from tests.include.common import IncludeCase
 
@@ -28,7 +27,7 @@ class WriteTests(IncludeCase):
         include = await self.boot(
             "retry.yml",
             "- id: a\n  name: worker\n  config: 1\n",
-            definition=IncludePlugin.with_rename(rename),
+            rename=rename,
         )
         await include.tree().update("a", {"config": 2})
         await include.flush()
@@ -52,7 +51,7 @@ class WriteTests(IncludeCase):
                 raise OSError(errno.EBUSY, "resource busy")
             os.replace(source, target)
 
-        include = await self.boot("race.yml", initial, definition=IncludePlugin.with_rename(rename))
+        include = await self.boot("race.yml", initial, rename=rename)
         await include.tree().update("a", {"config": 2})
         await include.flush()
         await self.loader.settled()
@@ -81,7 +80,7 @@ class WriteTests(IncludeCase):
         include = await self.boot(
             "fatal.yml",
             "- id: a\n  name: worker\n  config: 1\n",
-            definition=IncludePlugin.with_rename(rename),
+            rename=rename,
         )
         before = include.filename().read_text()
         await include.tree().update("a", {"config": 2})
@@ -108,7 +107,7 @@ class WriteTests(IncludeCase):
         include = await self.boot(
             "bounded.yml",
             "- id: a\n  name: worker\n  config: 1\n",
-            definition=IncludePlugin.with_rename(rename),
+            rename=rename,
         )
         await include.tree().update("a", {"config": 2})
         await include.flush()

@@ -86,15 +86,15 @@ class GraphTests(unittest.IsolatedAsyncioTestCase):
         """Resolve evaluates before returning its awaitable and reports captured failures later."""
         definition = PluginDef.new(noop)
         self.source.codes["plugin"] = ModuleCode.new([], lambda _: Exports.plugin(definition))
-        future = self.graph.resolve("plugin")
+        future = self.graph.resolve(Context(), "plugin")
         self.assertTrue(self.graph.is_loaded("plugin"))
         self.source.codes.clear()
         self.assertIs(await future, definition)
         self.source.codes["data"] = ModuleCode.new([], lambda _: Exports.value(None))
         with self.assertRaisesRegex(ValueError, "module data does not export a plugin"):
-            await self.graph.resolve("data")
+            await self.graph.resolve(Context(), "data")
         with self.assertRaises(KeyError):
-            await self.graph.resolve("missing")
+            await self.graph.resolve(Context(), "missing")
 
     async def test_backup_restoration_consumes_record_and_preserves_host_marks(self) -> None:
         """Abort restoration reinstates old exports, appends their slot and consumes the backup."""

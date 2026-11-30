@@ -58,10 +58,6 @@ class TreeBackend:
         """Return a tree-specific resolver, or inherit the loader's resolver."""
         return None
 
-    def base_dir(self) -> Path | None:
-        """Return this tree's relative-path base, or inherit its containing tree's base."""
-        return None
-
     def handle(self) -> object | None:
         """Return the owning backend object for retrieval through its tree handle."""
         return None

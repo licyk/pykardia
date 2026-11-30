@@ -35,8 +35,8 @@ class FacadeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(catalog.get(name), catalog.get(f"@cordisjs/plugin-{alias}"))
             self.assertIsNotNone(catalog.get(name))
         self.assertIsNone(catalog.get("hmr"))
-        resolver = Plugins(catalog, ModuleGraph(GuestFiles()), Path("/does-not-exist"))
-        self.assertIs(await resolver.resolve("timer"), catalog.get("timer"))
+        resolver = Plugins(catalog, ModuleGraph(GuestFiles()))
+        self.assertIs(await resolver.resolve(pykardia.Context(), "timer"), catalog.get("timer"))
         from pykardia import prelude
 
         self.assertIs(prelude.Context, pykardia.Context)

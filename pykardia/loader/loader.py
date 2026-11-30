@@ -689,14 +689,14 @@ class Loader(Service):
         """Resolve through a tree-specific resolver or the loader default and report failures."""
         with self._lock:
             data = self._state.entries.get(entry)
-            backend = (
-                self._state.trees[self._state.groups[data.parent].tree].backend
-                if data is not None
-                else None
-            )
-        resolver = backend.resolver() if backend is not None else None
+            if data is None:
+                return None
+            group = self._state.groups[data.parent]
+            backend = self._state.trees[group.tree].backend
+            context = group.ctx
+        resolver = backend.resolver()
         try:
-            return await (resolver or self._resolver).resolve(name)
+            return await (resolver or self._resolver).resolve(context, name)
         except Exception as error:
             self.report(entry, error)
             return None

@@ -9,6 +9,7 @@ from typing import ClassVar
 import async_timeout
 
 from pykardia import Context, JsonValue
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Hmr, HmrExt, ModuleGraph, ModuleSource, ReconcileResult
 from pykardia.hmr.guest import GuestService
 from pykardia.loader import EntryHandle, Loader
@@ -35,6 +36,7 @@ class GuestCase(unittest.IsolatedAsyncioTestCase):
         self.root = Context()
         self.graph = ModuleGraph(self.Source())
         await self.root.plugin_def(Loader.plugin(self.graph)).settled()
+        await self.root.plugin(FsPlugin, FsConfig()).settled()
         await self.root.plugin_def(Hmr.plugin(self.graph)).settled()
         self.loader = self.root.get(Loader).arc()
         self.hmr = HmrExt(self.root.get(Hmr))

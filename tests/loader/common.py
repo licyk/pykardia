@@ -67,13 +67,13 @@ class HeldResolver(Resolver):
         self.catalog = catalog
         self.hold: Hold | None = None
 
-    def resolve(self, name: str) -> Awaitable[PluginDef]:
+    def resolve(self, ctx: Context, name: str) -> Awaitable[PluginDef]:
         """Capture the definition now and apply a matching gate before observing it."""
         hold = self.hold if self.hold is not None and self.hold.name == name else None
         if hold is not None and hold.skip:
             hold.skip -= 1
             hold = None
-        result = self.catalog.resolve(name)
+        result = self.catalog.resolve(ctx, name)
 
         async def wait() -> PluginDef:
             """Wait at the external resolver boundary without replacing loader behavior."""

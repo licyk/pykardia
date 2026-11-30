@@ -8,6 +8,7 @@ from pathlib import Path
 import async_timeout
 
 from pykardia import Context, Event, JsonValue, PluginDef
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Exports, Hmr, HmrExt, Imports, ModuleCode, ModuleGraph, ReconcileResult
 from pykardia.loader import Loader
 from tests.hmr.test_graph import MemorySource
@@ -72,6 +73,7 @@ class HmrCase(unittest.IsolatedAsyncioTestCase):
         self.source = MemorySource()
         self.graph = ModuleGraph(self.source)
         await self.root.plugin_def(Loader.plugin(self.graph)).settled()
+        await self.root.plugin(FsPlugin, FsConfig()).settled()
         await self.root.plugin_def(Hmr.plugin(self.graph)).settled()
         self.loader = self.root.get(Loader).arc()
         self.hmr = HmrExt(self.root.get(Hmr))

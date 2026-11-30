@@ -7,6 +7,7 @@ from pathlib import Path
 import async_timeout
 
 from pykardia import Context, Fiber, FiberState, JsonValue, PluginDef
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Hmr, HmrExt, ModuleGraph, ReconcileResult
 from pykardia.hmr.guest import GuestService
 from pykardia.hmr.wasm import WasmSource
@@ -34,6 +35,7 @@ class WasmTests(unittest.IsolatedAsyncioTestCase):
         self.root = Context()
         self.graph = ModuleGraph(WasmSource())
         await self.root.plugin_def(Loader.plugin(self.graph)).settled()
+        await self.root.plugin(FsPlugin, FsConfig()).settled()
         await self.root.plugin_def(Hmr.plugin(self.graph)).settled()
         self.loader = self.root.get(Loader).arc()
         self.hmr = HmrExt(self.root.get(Hmr))

@@ -52,7 +52,7 @@ def base_directory(base: str | None, value: str) -> str:
 class Fs(Service):
     """Resolve locations through mounted providers."""
 
-    NAME = "fs"
+    NAME = "std:fs"
 
     def __init__(self, base_url: str | None = None) -> None:
         """Create an empty mount table under the configured base directory."""

@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 from pykardia import Context, JsonValue, PluginDef
+from pykardia.fs import FsConfig, FsPlugin, LocalFsConfig, LocalFsPlugin
 from pykardia.include import Include, IncludePlugin
 from pykardia.loader import Loader, builtins
 
@@ -40,6 +41,8 @@ async def run() -> list[JsonValue]:
         catalog = builtins()
         catalog.register(IncludePlugin)
         catalog.register_def("worker", PluginDef.new(apply))
+        await root.plugin(FsPlugin, FsConfig()).settled()
+        await root.plugin(LocalFsPlugin, LocalFsConfig()).settled()
         await root.plugin_def(Loader.plugin(catalog)).settled()
         loader = root.get(Loader).arc()
         try:

@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import os
 import threading
 import weakref
-from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pykardia.core import Context, Disposer, Inject, JsonValue, Plugin, PluginDef, decode
-from pykardia.core.config import PathSegment
+from pykardia.core import Context, Disposer, Inject, JsonValue, Plugin
+from pykardia.core.config import PathSegment, ValidationError
 from pykardia.core.runtime import Completion
 from pykardia.core.value import json_equal
-from pykardia.fs import Fs, FsExt
+from pykardia.fs import Fs, FsCode, FsError, FsExt, FsProvider
+from pykardia.fs.url import local_path
 from pykardia.include import yaml
 from pykardia.include.document import (
     ConfigFileError,
@@ -52,8 +51,6 @@ from pykardia.loader import (
 )
 from pykardia.loader.backend import Missing
 
-Rename = Callable[[Path, Path], object]
-
 
 @dataclass
 class IncludeConfig:
@@ -74,26 +71,12 @@ class IncludePlugin(Plugin[IncludeConfig]):
     @staticmethod
     def inject() -> Inject:
         """Require the loader; watch mode creates its own fs-dependent child."""
-        return Inject().with_(Loader.NAME)
+        return Inject().with_(Loader.NAME).with_(Fs.NAME)
 
     @staticmethod
     async def apply(ctx: Context, config: IncludeConfig) -> None:
         """Start an include using the operating system's atomic file replacement."""
-        await Include.run(ctx, deepcopy(config), os.replace)
-
-    @staticmethod
-    def with_rename(rename: Rename) -> PluginDef:
-        """Use an explicit replacement boundary for filesystem fault injection."""
-
-        async def apply(ctx: Context, config: IncludeConfig) -> None:
-            """Retain the supplied rename operation on this actual include instance."""
-            await Include.run(ctx, deepcopy(config), rename)
-
-        return (
-            PluginDef.typed(apply, lambda value: decode(value, IncludeConfig))
-            .name("include")
-            .inject(["loader"])
-        )
+        await Include.run(ctx, deepcopy(config))
 
 
 class StaleWrite(Exception):
@@ -135,30 +118,43 @@ class Include:
     """One running include whose runtime edits are persisted to their original owners."""
 
     def __init__(
-        self, ctx: Context, loader: Loader, filename: Path, config: IncludeConfig, rename: Rename
+        self,
+        ctx: Context,
+        loader: Loader,
+        filename: Path,
+        config: IncludeConfig,
+        url: str,
+        provider: FsProvider,
     ) -> None:
         """Create state before mounting the weakly referenced backend."""
         self._ctx, self._loader, self._filename = ctx, loader, filename
-        self._watch, self._rename = config.watch, rename
+        self._watch = config.watch
+        self._url, self._provider = url, provider
         patches = deepcopy(config.patches)
         ensure_insert_ids(patches, lambda id: False)
         self._state = State(patches)
         self._lock = threading.RLock()
         self._seq = 0
-        self._tree = loader.create_tree(ctx, Backend(self))
+        self._tree = loader.create_tree(
+            ctx.intercept(Fs.NAME, {"baseUrl": filename.parent.as_uri()}), Backend(self)
+        )
 
     @staticmethod
-    async def run(ctx: Context, config: IncludeConfig, rename: Rename) -> None:
+    async def run(ctx: Context, config: IncludeConfig) -> None:
         """Mount, configure updates/watch, read initial data and retain flush-before-stop."""
         loader = ctx.get(Loader).arc()
-        entry = loader.entry_of(ctx)
-        base = entry.parent().tree().base_dir() if entry is not None else Path()
-        filename = base / config.path
-        if not filename.is_absolute():
-            filename = Path.cwd() / filename
+        fs = FsExt(ctx.get(Fs))
+        url = fs.resolve(config.path)
+        try:
+            filename = local_path(url)
+        except FsError as error:
+            raise ValidationError.message(
+                "include.path must resolve to a local file URL"
+            ) from error
+        provider = fs.arc().provider_of(url)
         if filename.suffix not in (".json", ".yaml", ".yml"):
             raise ValueError(f'extension "{filename.suffix[1:]}" not supported')
-        include = Include(ctx, loader, filename, config, rename)
+        include = Include(ctx, loader, filename, config, url, provider)
 
         async def update(next_: IncludeConfig) -> bool:
             """Apply patches in place; path or watch changes require a fresh episode."""
@@ -187,7 +183,7 @@ class Include:
 
                 watcher.on_change(changed)
 
-            ctx.inject(["fs"], watch)
+            ctx.inject([Fs.NAME], watch)
         try:
             await include.read()
         except ConfigFileError as error:
@@ -303,16 +299,20 @@ class Include:
                 except Exception as error:
                     self._ctx.logger().log_error(error)
 
+    async def read_text(self) -> str:
+        """Read the document through its captured provider, including during final flush."""
+        return b"".join([chunk async for chunk in self._provider.read(self._url)]).decode("utf-8")
+
     async def read(self) -> None:
         """Read source bytes, assign stable IDs and reconcile file-owned journal conflicts."""
         try:
-            content = self._filename.read_bytes().decode("utf-8")
-        except (OSError, UnicodeError) as error:
+            content = await self.read_text()
+        except (FsError, UnicodeError) as error:
             raise ConfigFileError(
                 Stage.Read,
                 self._filename,
                 str(error),
-                not_found=isinstance(error, FileNotFoundError),
+                not_found=isinstance(error, FsError) and error.code is FsCode.NotFound,
             ) from error
         with self._lock:
             if self._state.cache is not None and self._state.cache.content == content:
@@ -344,8 +344,10 @@ class Include:
                 return
             expected = state.cache.content
         try:
-            current = self._filename.read_bytes().decode("utf-8")
-        except FileNotFoundError:
+            current = await self.read_text()
+        except FsError as error:
+            if error.code is not FsCode.NotFound:
+                raise
             with self._lock:
                 pending = len(self._state.journal)
             self._ctx.logger().warn(
@@ -375,8 +377,9 @@ class Include:
             return
         text = self.dump(data)
         try:
-            read_only = self._filename.stat().st_mode & 0o222 == 0
-        except OSError:
+            mode = (await self._provider.stat(self._url)).mode
+            read_only = mode is not None and mode & 0o222 == 0
+        except FsError:
             read_only = False
         if read_only:
             pending = self.restore()
@@ -452,26 +455,28 @@ class Include:
             self._seq += 1
         temporary = self._filename.with_name(f".{self._filename.name}.{os.getpid()}.{sequence}.tmp")
         try:
-            temporary.write_bytes(text.encode("utf-8"))
+            await self._provider.write(temporary.as_uri(), text.encode("utf-8"))
             for attempt in range(11):
                 if expected is not None:
                     try:
-                        current = self._filename.read_bytes().decode("utf-8")
-                    except FileNotFoundError:
+                        current = await self.read_text()
+                    except FsError as error:
+                        if error.code is not FsCode.NotFound:
+                            raise
                         current = None
                     if current != expected:
                         raise StaleWrite()
                 try:
-                    self._rename(temporary, self._filename)
+                    await self._provider.rename(temporary.as_uri(), self._url)
                     return
-                except OSError as error:
-                    if attempt >= 10 or error.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY):
+                except FsError as error:
+                    if attempt >= 10 or error.code not in (FsCode.PermissionDenied, FsCode.Busy):
                         raise
                 await asyncio.sleep(0.02 * (attempt + 1))
         except BaseException:
             try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
+                await self._provider.remove(temporary.as_uri())
+            except FsError:
                 pass
             raise
 
@@ -592,11 +597,6 @@ class Backend(TreeBackend):
         owner = self.owner()
         if owner is not None:
             owner.commit(change)
-
-    def base_dir(self) -> Path | None:
-        """Resolve nested includes relative to their containing file's lexical directory."""
-        owner = self.owner()
-        return owner.filename().parent if owner is not None else None
 
     def handle(self) -> object | None:
         """Expose the actual owning include through TreeHandle.handle."""

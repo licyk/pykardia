@@ -14,21 +14,9 @@ from pykardia import Context, JsonValue
 from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Exports, Hmr, HmrExt, Imports, ModuleCode, ModuleGraph
 from pykardia.hmr.watch import batches
-from pykardia.loader import Catalog, Loader, TreeBackend
+from pykardia.loader import Loader
 from tests.hmr.common import Query, dependent, plugin, throws, value
 from tests.hmr.test_graph import MemorySource
-
-
-class FileTree(TreeBackend):
-    """Supply a real loader tree's configuration directory."""
-
-    def __init__(self, directory: Path) -> None:
-        """Retain the directory resolved by the HMR entry."""
-        self.directory = directory
-
-    def base_dir(self) -> Path:
-        """Return the source tree's directory."""
-        return self.directory
 
 
 class WatchTests(unittest.IsolatedAsyncioTestCase):
@@ -52,9 +40,8 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
     async def setup_app(self, watch: JsonValue = None) -> Loader:
         """Install the real loader, fs provider and verbose HMR watch."""
         await self.root.plugin_def(Loader.plugin(self.graph)).settled()
-        await self.root.plugin(FsPlugin, FsConfig()).settled()
+        await self.root.plugin(FsPlugin, FsConfig(str(self.base))).settled()
         config: JsonValue = {
-            "base": str(self.base),
             "watch": {"enabled": True, "debounce": 100} if watch is None else watch,
         }
         await (
@@ -92,43 +79,12 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
             while not check():
                 await asyncio.sleep(0.02)
 
-    async def base_without_entry(self, config: JsonValue) -> Path:
-        """Instantiate HMR directly and inspect its resolved base directory."""
-        await self.root.plugin_def(Hmr.plugin(self.graph), config).settled()
-        return self.root.get(Hmr).arc().base_dir()
-
-    async def base_of_entry(self, config: JsonValue) -> Path:
-        """Resolve HMR inside a loader entry with a file-backed tree directory."""
-        catalog = Catalog()
-        catalog.register_def("hmr", Hmr.plugin(self.graph))
-        await self.root.plugin_def(Loader.plugin_with(catalog, FileTree(self.base))).settled()
-        loader = self.root.get(Loader).arc()
-        await loader.create({"name": "hmr", "config": config})
-        await loader.settled()
-        return self.root.get(Hmr).arc().base_dir()
-
-    async def test_defaults_to_the_working_directory_without_a_context_directory(self) -> None:
-        """Direct HMR without a base uses the process working directory."""
-        self.assertEqual(await self.base_without_entry({}), Path.cwd())
-
-    async def test_accepts_a_relative_path_without_a_context_directory(self) -> None:
-        """Resolve a direct relative base lexically against cwd."""
-        self.assertEqual(
-            await self.base_without_entry({"base": "../hmr base"}), Path.cwd().parent / "hmr base"
-        )
-
-    async def test_accepts_an_absolute_path_without_a_context_directory(self) -> None:
-        """Preserve literal spaces, hash and percent characters in an absolute base."""
-        base = self.base / "base with spaces # %"
-        self.assertEqual(await self.base_without_entry({"base": str(base)}), base)
-
-    async def test_resolves_a_relative_base_against_the_context(self) -> None:
-        """The configuration tree directory takes precedence over the process cwd."""
-        self.assertEqual(await self.base_of_entry({"base": "./plugins"}), self.base / "plugins")
-
-    async def test_defaults_to_the_context_directory(self) -> None:
-        """An HMR entry defaults to its own tree's base directory."""
-        self.assertEqual(await self.base_of_entry({}), self.base)
+    async def test_defaults_to_the_filesystem_base(self) -> None:
+        """HMR derives its base from the scoped filesystem service."""
+        await self.root.plugin(FsPlugin, FsConfig(str(self.base))).settled()
+        ctx = self.root.intercept("std:fs", {"baseUrl": "with spaces # %"})
+        await ctx.plugin_def(Hmr.plugin(self.graph), {}).settled()
+        self.assertEqual(self.root.get(Hmr).arc().base_dir(), self.base / "with spaces # %")
 
     async def test_watches_files_in_base(self) -> None:
         """Actual filesystem events outside the configured filter never reload a plugin."""

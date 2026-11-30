@@ -9,14 +9,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated
 
-from pykardia.core.config import decode
+from pykardia.core.config import ValidationError, decode
 from pykardia.core.context import Context
 from pykardia.core.key import FiberId
 from pykardia.core.plugin import PluginDef
 from pykardia.core.service import Service, Svc
+from pykardia.fs import Fs, FsError, FsExt
+from pykardia.fs.url import local_path
 from pykardia.hmr.graph import ModuleGraph
 from pykardia.hmr.transaction import ReconcileResult, normalize, transaction
-from pykardia.loader import Loader
 
 _TRANSACTION: ContextVar[asyncio.Task[object] | None] = ContextVar(
     "pykardia_hmr_transaction", default=None
@@ -36,14 +37,13 @@ class WatchConfig:
 class HmrConfig:
     """A base relative to the including source directory and optional native watching."""
 
-    base: str | None = None
     watch: WatchConfig = field(default_factory=WatchConfig)
 
 
 class Hmr(Service):
     """Reload modules through transactions owned by this service instance."""
 
-    NAME = "hmr"
+    NAME = "std:hmr"
 
     def __init__(self, graph: ModuleGraph, base: Path, ctx: Context) -> None:
         """Retain graph, providing context and the transaction queue."""
@@ -59,10 +59,10 @@ class Hmr(Service):
 
         async def apply(ctx: Context, config: HmrConfig) -> None:
             """Resolve the entry-relative base, provide HMR and optionally start its watcher."""
-            loader = ctx.live(Loader)
-            entry = loader.arc().entry_of(ctx) if loader is not None else None
-            directory = entry.parent().tree().base_dir() if entry is not None else Path()
-            base = normalize(Path.cwd() / directory / (config.base or "."))
+            try:
+                base = normalize(local_path(FsExt(ctx.get(Fs)).base_url()))
+            except FsError as error:
+                raise ValidationError.message("hmr requires a local file baseUrl") from error
             ctx.provide(Hmr(graph, base, ctx))
             if config.watch.enabled and config.watch.files:
                 from pykardia.hmr.watch import start
@@ -76,6 +76,7 @@ class Hmr(Service):
         return (
             PluginDef.typed(apply, lambda value: decode(value, HmrConfig))
             .name("hmr")
+            .inject([Fs.NAME])
             .provides([Hmr.NAME])
         )
 

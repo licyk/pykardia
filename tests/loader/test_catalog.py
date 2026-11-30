@@ -20,12 +20,12 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         first, second = PluginDef.new(apply), PluginDef.new(apply)
         self.assertIs(catalog.register_def("plugin", first), catalog)
         self.assertIs(catalog.alias("alias", "plugin"), catalog)
-        pending = catalog.resolve("plugin")
+        pending = catalog.resolve(Context(), "plugin")
         self.assertTrue(pending.is_ready())
         catalog.register_def("plugin", second)
         self.assertIs(await pending, first)
-        self.assertIs(await catalog.resolve("plugin"), second)
-        self.assertIs(await catalog.resolve("alias"), first)
+        self.assertIs(await catalog.resolve(Context(), "plugin"), second)
+        self.assertIs(await catalog.resolve(Context(), "alias"), first)
         self.assertIsNone(catalog.get("missing"))
         catalog.alias("alias", "missing")
         self.assertIs(catalog.get("alias"), first)
@@ -33,9 +33,11 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_resolution_and_typed_registration(self) -> None:
         """Missing names retain the failure captured before a later registration."""
         catalog = Catalog()
-        pending = catalog.resolve("timer")
+        pending = catalog.resolve(Context(), "timer")
         catalog.register(TimerPlugin)
         with self.assertRaisesRegex(ModuleNotFound, "Cannot find plugin 'timer'") as caught:
             await pending
         self.assertEqual(caught.exception.name, "timer")
-        self.assertEqual((await catalog.resolve("timer")).key(), PluginDef.of(TimerPlugin).key())
+        self.assertEqual(
+            (await catalog.resolve(Context(), "timer")).key(), PluginDef.of(TimerPlugin).key()
+        )

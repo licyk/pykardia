@@ -30,10 +30,6 @@ class LocatedBackend(TreeBackend):
         """Resolve from the tree's catalog."""
         return self.catalog
 
-    def base_dir(self) -> Path:
-        """Return the lexical base supplied by this backend."""
-        return Path("/configs/../configs")
-
     def handle(self) -> object:
         """Expose the actual backend owner."""
         return self
@@ -79,12 +75,6 @@ class BackendTests(LoaderCase):
         await self.loader.settled()
         self.assertEqual(counter.applied, 1)
         self.assertIs(self.tree.handle(), self.located)
-        self.assertEqual(self.tree.base_dir(), Path("/configs/../configs"))
-        entry = self.tree.resolve("x")
-        fiber = entry.inner_fiber()
-        assert fiber is not None
-        nested = self.loader.create_tree(fiber.context(), TreeBackend())
-        self.assertEqual(nested.base_dir(), self.tree.base_dir())
         self.assertEqual(
             self.tree.locate("x", ["config"], None), Location(Path("source.yml"), 4, 7)
         )

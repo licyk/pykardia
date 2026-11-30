@@ -10,6 +10,7 @@ from enum import Enum
 from threading import RLock
 from typing import TypeAlias
 
+from pykardia.core.context import Context
 from pykardia.core.plugin import PluginDef
 from pykardia.core.value import JsonValue
 from pykardia.loader.catalog import Resolver
@@ -154,7 +155,7 @@ class ModuleGraph(Resolver):
             record = self._records.get(id)
             return record.exports.clone() if record is not None else None
 
-    def resolve(self, name: str) -> Awaitable[PluginDef]:
+    def resolve(self, ctx: Context, name: str) -> Awaitable[PluginDef]:
         """Import immediately and return the captured plugin result as an awaitable."""
         error: Exception | None = None
         definition: PluginDef | None = None

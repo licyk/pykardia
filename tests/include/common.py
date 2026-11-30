@@ -2,12 +2,15 @@
 
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 import async_timeout
 
-from pykardia import Context, JsonValue, PluginDef
-from pykardia.fs import FsConfig, FsPlugin
+from pykardia import Context, JsonValue
+from pykardia.fs import Fs, FsConfig, FsExt, FsPlugin, LocalFs
+from pykardia.fs.local import io
+from pykardia.fs.url import local_path
 from pykardia.include import Include, IncludePlugin
 from pykardia.loader import Loader, builtins
 from tests.loader.common import Counter
@@ -26,6 +29,7 @@ class IncludeCase(unittest.IsolatedAsyncioTestCase):
         self.counter = Counter()
         self.catalog.register_def("worker", self.counter.definition())
         await self.root.plugin(FsPlugin, FsConfig()).settled()
+        FsExt(self.root.get(Fs)).mount("file:", LocalFs())
         await self.root.plugin_def(Loader.plugin(self.catalog)).settled()
         self.loader = self.root.get(Loader).arc()
 
@@ -40,15 +44,23 @@ class IncludeCase(unittest.IsolatedAsyncioTestCase):
         name: str,
         text: str | None,
         config: dict[str, JsonValue] | None = None,
-        definition: PluginDef | None = None,
+        rename: Callable[[Path, Path], None] | None = None,
     ) -> Include:
         """Mount a file through a real loader entry and return its owning include."""
         path = self.base / name
         if text is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(text.encode())
-        if definition is not None:
-            self.catalog.register_def("include", definition)
+        if rename is not None:
+
+            class FaultyLocal(LocalFs):
+                """Exercise transient and permanent failures at the provider boundary."""
+
+                async def rename(self, url: str, to: str) -> None:
+                    """Use the supplied replacement on real local files."""
+                    await io(url, rename, local_path(url), local_path(to))
+
+            FsExt(self.root.get(Fs)).mount(self.base.as_uri(), FaultyLocal())
         options: JsonValue = {
             "id": "inc",
             "name": "include",

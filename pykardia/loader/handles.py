@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pykardia.core.config import PathSegment
@@ -140,21 +139,6 @@ class TreeHandle:
     def __repr__(self) -> str:
         """Display the internal tree identity."""
         return f"TreeHandle({self._id})"
-
-    def base_dir(self) -> Path:
-        """Resolve an explicit backend base, containing tree base, or working directory."""
-        with self._loader._lock:
-            data = self._loader._state.trees[self._id]
-            backend, owner = data.backend, data.owner
-            parent = (
-                EntryHandle(self._loader, owner)
-                if owner in self._loader._state.entries and owner is not None
-                else None
-            )
-        base = backend.base_dir()
-        if base is not None:
-            return base
-        return parent.parent().tree().base_dir() if parent is not None else Path.cwd()
 
     def handle(self) -> object | None:
         """Return the backend's owner object if its tree still exists."""

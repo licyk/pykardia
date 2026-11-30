@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pykardia import Context, Event, JsonValue, PluginDef
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Exports, Hmr, HmrExt, Imports, ModuleCode, ModuleGraph, ModuleSource
 from pykardia.loader import Loader
 from tests.hmr.common import APP
@@ -65,6 +66,7 @@ async def run() -> list[JsonValue]:
         files.codes[f"{APP}/{name}"] = code(name, f"{APP}/dep", "")
     files.codes[f"{APP}/other"] = code("other", None, "v1")
     await root.plugin_def(Loader.plugin(graph)).settled()
+    await root.plugin(FsPlugin, FsConfig()).settled()
     await root.plugin_def(Hmr.plugin(graph)).settled()
     loader = root.get(Loader).arc()
     hmr = HmrExt(root.get(Hmr))

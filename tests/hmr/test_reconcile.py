@@ -292,7 +292,7 @@ class ReconcileTests(HmrCase):
         def code() -> ModuleCode:
             """Build a fresh plugin that declares access to the HMR service."""
             return ModuleCode.new(
-                [], lambda _: Exports.plugin(answering("nested", None, nested).inject(["hmr"]))
+                [], lambda _: Exports.plugin(answering("nested", None, nested).inject(["std:hmr"]))
             )
 
         id = await self.load("nested", code())

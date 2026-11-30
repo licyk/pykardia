@@ -8,13 +8,38 @@ from pathlib import Path
 import async_timeout
 
 from pykardia import JsonValue
-from pykardia.include import Include, IncludePlugin
+from pykardia.fs import Fs, FsExt, MemoryFs, MkdirOptions
+from pykardia.include import Include
 from pykardia.include.yaml import parse
 from tests.include.common import IncludeCase
 
 
 class IncludeTests(IncludeCase):
     """Drive file and runtime edits through actual plugin and tree APIs."""
+
+    async def test_virtual_nested_include_and_final_write(self) -> None:
+        """Load relative children and flush through a provider after its mount is gone."""
+        provider = MemoryFs()
+        fs = FsExt(self.root.get(Fs))
+        mount = fs.mount(self.base.as_uri(), provider)
+        child_dir = self.base / "nested"
+        await provider.mkdir(child_dir.as_uri(), MkdirOptions(recursive=True))
+        await provider.write((child_dir / "child.yml").as_uri(), b"- id: worker\n  name: worker\n")
+        await provider.write(
+            (self.base / "parent.yml").as_uri(),
+            b"- id: child\n  name: include\n  config: {path: nested/child.yml}\n",
+        )
+        parent = await self.boot("parent.yml", None)
+        tree = parent.tree().resolve("child").subtree()
+        assert tree is not None
+        child = Include.of(tree)
+        assert child is not None
+        await mount.dispose()
+        await tree.update("worker", {"config": 42})
+        await child.flush()
+        content = b"".join([chunk async for chunk in provider.read(child.filename().as_uri())])
+        self.assertIn(b"config: 42", content)
+        self.assertFalse(child.filename().exists())
 
     async def test_initial_and_runtime_writeback(self) -> None:
         """Missing files use initial data and later runtime edits write deterministic YAML."""
@@ -95,7 +120,7 @@ class IncludeTests(IncludeCase):
         include = await self.boot(
             "retry.yml",
             "- id: a\n  name: worker\n  config: 1\n",
-            definition=IncludePlugin.with_rename(rename),
+            rename=rename,
         )
         await include.tree().update("a", {"config": 2})
         await include.flush()

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from pykardia import Context, JsonValue, catalog, plugin
-from pykardia.fs import FsConfig, FsPlugin
+from pykardia.fs import FsConfig, FsPlugin, LocalFsConfig, LocalFsPlugin
 from pykardia.include import Include
 from pykardia.loader import Loader
 
@@ -25,6 +25,7 @@ async def main() -> None:
         try:
             plugins = catalog().register_def("value", value)
             await root.plugin(FsPlugin, FsConfig()).settled()
+            await root.plugin(LocalFsPlugin, LocalFsConfig()).settled()
             await root.plugin_def(Loader.plugin(plugins)).settled()
             loader = root.get(Loader).arc()
             await loader.create({"id": "file", "name": "include", "config": {"path": str(path)}})

@@ -24,7 +24,7 @@ A = TypeVar("A")
 class Timer(Service):
     """The timer coeffect; schedules are owned by its caller rather than this value."""
 
-    NAME = "timer"
+    NAME = "std:timer"
 
 
 class TimerPlugin(Plugin[None]):

@@ -48,7 +48,7 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
         async def apply(ctx: Context, config: JsonValue) -> None:
             """Provide the actual resource-owning consumer context."""
 
-        self.fiber = self.root.plugin_def(PluginDef.new(apply).inject(["fs"]))
+        self.fiber = self.root.plugin_def(PluginDef.new(apply).inject([Fs.NAME]))
         await self.fiber.settled()
         self.fs = FsExt(self.fiber.context().get(Fs))
         self.watchers: list[Watcher] = []

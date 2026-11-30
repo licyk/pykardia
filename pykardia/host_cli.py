@@ -10,7 +10,8 @@ from types import FrameType
 from pykardia.catalog import catalog
 from pykardia.core.context import Context
 from pykardia.core.plugin import PluginDef
-from pykardia.fs import FsConfig, FsPlugin
+from pykardia.fs import Fs, FsConfig, FsExt, FsPlugin, LocalFsConfig, LocalFsPlugin
+from pykardia.fs.url import local_path
 from pykardia.hmr import DylibSource, Hmr, ModuleCode, ModuleGraph, ModuleSource, WasmSource
 from pykardia.loader import Catalog, Loader, Resolver
 from pykardia.logger_console import ConsoleConfig, ConsoleExporter
@@ -36,15 +37,17 @@ async def start(path: str) -> int:
 async def run(root: Context, path: str) -> None:
     """Boot console, fs, loader and watched include in source order, then await Ctrl-C."""
     root.add_exporter(ConsoleExporter(ConsoleConfig()))
-    root.plugin(FsPlugin, FsConfig())
+    await root.plugin(FsPlugin, FsConfig()).settled()
+    await root.plugin(LocalFsPlugin, LocalFsConfig()).settled()
     plugins = catalog()
     graph = ModuleGraph(GuestFiles())
     plugins.register_def("hmr", Hmr.plugin(graph)).alias("@cordisjs/plugin-hmr", "hmr")
-    resolver = Plugins(plugins, graph, Path(path).absolute().parent)
+    resolver = Plugins(plugins, graph)
     await root.plugin_def(Loader.plugin(resolver)).settled()
     loader = root.get(Loader).arc()
     loader.set_logs(True)
     id = await loader.create({"name": "include", "config": {"path": path, "watch": True}})
+    await loader.settled()
     fiber = loader.resolve(id).inner_fiber()
     if fiber is not None and (error := fiber.error()) is not None:
         raise error
@@ -74,15 +77,15 @@ async def interrupted() -> None:
 class Plugins(Resolver):
     """Resolve built-in names before loading guest paths relative to the root config file."""
 
-    def __init__(self, plugins: Catalog, graph: ModuleGraph, base: Path) -> None:
+    def __init__(self, plugins: Catalog, graph: ModuleGraph) -> None:
         """Retain a shared catalog, module graph and lexical base directory."""
-        self.catalog, self.graph, self.base = plugins, graph, base
+        self.catalog, self.graph = plugins, graph
 
-    def resolve(self, name: str) -> Awaitable[PluginDef]:
+    def resolve(self, ctx: Context, name: str) -> Awaitable[PluginDef]:
         """Snapshot built-ins or import the corresponding guest module."""
         if self.catalog.get(name) is not None:
-            return self.catalog.resolve(name)
-        return self.graph.resolve(str(self.base / name))
+            return self.catalog.resolve(ctx, name)
+        return self.graph.resolve(ctx, str(local_path(FsExt(ctx.get(Fs)).resolve(name))))
 
 
 class GuestFiles(ModuleSource):
