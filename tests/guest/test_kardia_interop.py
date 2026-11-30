@@ -10,7 +10,9 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from pykardia.guest.export import export_process
+from pykardia import Context
+from pykardia.guest.export import export_dylib, export_process
+from pykardia.hmr import GuestService, ModuleGraph, ProcessSource
 
 KARDIA = os.environ.get("PYKARDIA_KARDIA", "")
 """The kardia checkout whose example runs the guests, from PYKARDIA_KARDIA."""
@@ -22,6 +24,10 @@ def run_guest(*arguments: str) -> dict[str, Any]:
     """Run kardia's example over a built guest and return its JSON report."""
     binary = Path(KARDIA) / "target" / "debug" / "examples" / RUN_GUEST
     process = subprocess.run([str(binary), *arguments], capture_output=True, text=True, timeout=300)
+    if process.returncode:
+        raise AssertionError(
+            f"kardia exited {process.returncode}: {process.stderr}\n{process.stdout}"
+        )
     report = json.loads(process.stdout.strip().splitlines()[-1])
     if not isinstance(report, dict):
         raise AssertionError(f"not a report: {process.stdout!r}")
@@ -108,6 +114,14 @@ class KardiaInteropTests(BuildOnce, unittest.TestCase):
         )
         self.assertEqual(report["steps"][1], {"method": "increment", "result": {"ok": 1}})
 
+    def test_kardia_runs_the_guest_as_a_dynamic_library(self) -> None:
+        """Load the CFFI guest with the Rust loader's dynamic library transport."""
+        library = Path(self.build.name) / "counter.so"
+        export_dylib(Path(__file__).with_name("counter.py"), "Counter", library)
+        library.chmod(0o644)
+        report = run_guest(str(library), "--provides", "counter", "--call", "increment", "4")
+        self.assertEqual(report["steps"], [{"method": "increment", "result": {"ok": 4}}])
+
     def test_kardia_runs_the_guest_as_a_wasm_module(self) -> None:
         """The same source, linked for WASI, loads through kardia's WASM backend."""
         toolchain = {
@@ -179,3 +193,27 @@ class KardiaReloadTests(BuildOnce, unittest.TestCase):
             self.assertEqual(report["steps"][2], {"method": "increment", "result": {"ok": 1}})
             self.assertIn("Python guest disposed", report["logs"])
             self.assertIn("Python guest applied v2", report["logs"])
+
+
+@unittest.skipUnless(KARDIA, "set PYKARDIA_KARDIA to a kardia checkout")
+class RustSdkInteropTests(unittest.IsolatedAsyncioTestCase):
+    """Drive the current Rust SDK's own executable through the Python host."""
+
+    async def test_rust_guest_in_python_host(self) -> None:
+        """Read upstream metadata and invoke its real v3 echo service."""
+        subprocess.run(
+            ["cargo", "build", "--quiet", "-p", "kardia-guest", "--example", "process_guest"],
+            cwd=KARDIA,
+            check=True,
+        )
+        guest = Path(KARDIA).resolve() / "target/debug/examples/process_guest"
+        definition = ModuleGraph(ProcessSource()).import_(str(guest)).plugin_def
+        assert definition is not None
+        ctx = Context()
+        try:
+            await ctx.plugin_def(definition, {"language": "rust"}).settled()
+            echo = ctx.get_as("echo", GuestService).arc()
+            self.assertEqual(echo.value(), {"config": {"language": "rust"}})
+            self.assertEqual(await echo.call_async("detach", None), echo.value())
+        finally:
+            await ctx.fiber().dispose()

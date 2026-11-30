@@ -172,7 +172,7 @@ jobs:
   kardia-interop:
     needs: scope
     if: needs.scope.outputs.run == 'true'
-    name: Run this SDK's plugins under kardia
+    name: Interoperate with upstream Rust and JavaScript
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -190,6 +190,10 @@ jobs:
         with:
           repository: licyk/kardia
           path: kardia
+      - uses: oven-sh/setup-bun@v2.2.0
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: kardia/js
+      - run: node tests/bridge/client.mjs kardia python
       - uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/pykardia-wasi

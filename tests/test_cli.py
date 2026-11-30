@@ -34,6 +34,20 @@ class FacadeTests(unittest.IsolatedAsyncioTestCase):
         for name, alias in aliases.items():
             self.assertIs(catalog.get(name), catalog.get(f"@cordisjs/plugin-{alias}"))
             self.assertIsNotNone(catalog.get(name))
+        for name in (
+            "fs",
+            "fs:local",
+            "fs:memory",
+            "http",
+            "server",
+            "server:acl",
+            "server:echo",
+            "server:proxy",
+            "server:static",
+        ):
+            alias = {"fs:local": "fs-node"}.get(name, name.replace(":", "-"))
+            self.assertIsNotNone(catalog.get(name))
+            self.assertIs(catalog.get(name), catalog.get(f"@cordisjs/{alias}"))
         self.assertIsNone(catalog.get("hmr"))
         resolver = Plugins(catalog, ModuleGraph(GuestFiles()))
         self.assertIs(await resolver.resolve(pykardia.Context(), "timer"), catalog.get("timer"))

@@ -1,6 +1,6 @@
 """PyKardia: revertible effects and reactive services."""
 
-from pykardia import guest, loader, logger_console, prelude, timer
+from pykardia import bridge, guest, loader, logger_console, prelude, timer
 from pykardia.catalog import catalog
 from pykardia.core import (
     AccessError,
@@ -138,6 +138,7 @@ __all__: list[str] = [
     "Undeclared",
     "ValidationError",
     "__version__",
+    "bridge",
     "catalog",
     "decode",
     "guest",

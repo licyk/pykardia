@@ -1,0 +1,9 @@
+# python -m pykardia examples/echo.yml
+# curl --data 'hello' http://127.0.0.1:8765/echo
+- id: http-server
+  name: '@cordisjs/server'
+  config: {port: 8765}
+- id: echo
+  name: '@cordisjs/server-echo'
+  intercept:
+    std:server: {path: /echo}

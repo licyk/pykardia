@@ -21,5 +21,5 @@ Python 起点为 ce7385c（0.6.0）。全项目冻结的 Rust 参考是 scripts/
 | 完成 | Server | std:server 路由及生命周期、HTTP 请求和响应、表单、内容协商、流、WebSocket、错误隔离；真实套接字验收。 |
 | 完成 | Server 扩展 | ACL、Echo、Static 与 Proxy，覆盖主机策略、静态 MIME/目录/范围、前缀和请求头映射、WebSocket 转发与卸载。 |
 | 完成 | Bridge | v1 双向会话协议、生命周期服务、身份和 owner、定向事件、调用上限、端点及会话超时、断开和重连；与上游客户端对照。 |
-| 待办 | 集成与互操作 | facade、catalog、CLI、配置与用户示例；真实 Rust guest → Python 宿主及 Python process/dylib/WASM → 浮动 Rust 宿主；保留协议旧样本。 |
+| 完成 | 集成与互操作 | facade、catalog、CLI、配置与用户示例；真实 Rust guest → Python 宿主及 Python process/dylib/WASM → 浮动 Rust 宿主；保留协议旧样本。 |
 | 待办 | 验收、文档和发布 | 跑仓库全量静态和行为检查以及跨平台、打包、互操作 CI；全部通过后将用法、迁移与行为更新到现有文档，删除此文件；按现有版本文件及发布工作流发布新版并核对 PyPI。 |
