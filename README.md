@@ -3,6 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/pykardia)](https://pypi.org/project/pykardia/)
 [![Python](https://img.shields.io/pypi/pyversions/pykardia)](https://pypi.org/project/pykardia/)
 [![CI](https://github.com/licyk/pykardia/actions/workflows/ci.yml/badge.svg)](https://github.com/licyk/pykardia/actions/workflows/ci.yml)
+[![Release](https://github.com/licyk/pykardia/actions/workflows/publish.yml/badge.svg)](https://github.com/licyk/pykardia/actions/workflows/publish.yml)
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 
 pykardia 是一个 Python 插件框架，用来组织可动态加载、更新和卸载的功能。
