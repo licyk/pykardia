@@ -49,7 +49,7 @@ class ServerPluginTests(unittest.IsolatedAsyncioTestCase):
                     base + "/files/docs/", headers={"Range": "bytes=1-3"}
                 ) as reply:
                     self.assertEqual((reply.status, await reply.text()), (206, "bcd"))
-                    self.assertEqual(reply.headers["Content-Type"], "text/html")
+                    self.assertEqual(reply.headers["Content-Type"], "text/html; charset=utf-8")
                 async with client.post(
                     base + "/echo", headers={"Host": "unlisted.example"}
                 ) as reply:
@@ -68,3 +68,29 @@ class ServerPluginTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reply.status, 404)
         finally:
             await root.fiber().dispose()
+
+    async def test_sniffs_across_provider_chunks(self) -> None:
+        """Read beyond the first provider chunk while preserving every response byte."""
+        import tempfile
+        from pathlib import Path
+
+        from pykardia.fs import LocalFsConfig, LocalFsPlugin
+
+        root = Context()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            payload = bytes(192 * 1024)
+            chunk = len(payload).to_bytes(4, "big") + b"tEXt" + payload + bytes(4)
+            data = b"\x89PNG\r\n\x1a\n" + chunk + bytes(4) + b"acTL"
+            (base / "sample").write_bytes(data)
+            try:
+                await root.plugin(FsPlugin, FsConfig()).settled()
+                await root.plugin(LocalFsPlugin, LocalFsConfig()).settled()
+                await root.plugin(ServerPlugin, ServerConfig(0)).settled()
+                await root.plugin(StaticPlugin, StaticConfig(base.as_uri())).settled()
+                url = ServerExt(root.get(Server)).public_url() + "/sample"
+                async with aiohttp.ClientSession() as client, client.get(url) as reply:
+                    self.assertEqual(reply.headers["Content-Type"], "image/apng")
+                    self.assertEqual(await reply.read(), data)
+            finally:
+                await root.fiber().dispose()

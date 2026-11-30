@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import mimetypes
 import re
+import zlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote, urlsplit
-
-import filetype
 
 from pykardia.core import Context, Inject, Plugin
 from pykardia.fs import Fs, FsCode, FsError, FsExt
 from pykardia.fs.glob import Glob
 from pykardia.server import Body, Next, Request, Response, Server, ServerExt
+from pykardia.server.mime import EXTENSIONS
+from pykardia.server_static.probe import Probe
+from pykardia.server_static.signatures import detect
 
 
 @dataclass
@@ -69,7 +70,11 @@ class Files:
                         if error.code is FsCode.PermissionDenied:
                             status = 403
                             break
-                        if error.code not in (FsCode.NotFound, FsCode.NotADirectory):
+                        if error.code not in (
+                            FsCode.NotFound,
+                            FsCode.NotADirectory,
+                            FsCode.InvalidPath,
+                        ):
                             raise
         if status == 404 and self.config.fallthrough:
             return await next_()
@@ -88,23 +93,24 @@ class Files:
         """Identify the content, preserve streamed bytes, and answer single byte ranges."""
         file = self.fs.file(url)
         stream = file.stream()
-        prefix = bytearray()
+        mime = None
         try:
-            while len(prefix) < 4100:
-                chunk = await anext(stream, None)
-                if chunk is None:
-                    break
-                prefix.extend(chunk)
+            first = await anext(stream, None)
+            if first is not None:
+                probe = file.stream()
+                try:
+                    mime = await detect(Probe(probe))
+                except (EOFError, ValueError, FsError, zlib.error):
+                    pass
+                finally:
+                    await probe.aclose()
         except BaseException:
             await stream.aclose()
             raise
         response = Response()
         filename = unquote(urlsplit(url).path.rpartition("/")[2])
-        mime = (
-            filetype.guess_mime(bytes(prefix))
-            or mimetypes.guess_type(filename)[0]
-            or "application/octet-stream"
-        )
+        extension = filename.rsplit(".", 1)[-1].lower()
+        mime = mime or EXTENSIONS.get(extension, "application/octet-stream")
         response.set_header("Content-Type", mime)
         if disposition == "attachment":
             response.set_header(
@@ -131,10 +137,10 @@ class Files:
             return response
 
         async def chunks() -> AsyncIterator[bytes]:
-            """Replay the prefix once and continue the same provider stream."""
+            """Replay the first chunk once and continue the same provider stream."""
             try:
-                if prefix:
-                    yield bytes(prefix)
+                if first is not None:
+                    yield first
                 async for chunk in stream:
                     yield chunk
             finally:

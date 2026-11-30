@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import builtins
 import json
-import mimetypes
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from multidict import CIMultiDict
 
 from pykardia.core.value import JsonValue
 from pykardia.http.body import Body
+from pykardia.server.mime import EXTENSIONS
 
 
 @dataclass(frozen=True)
@@ -185,7 +185,11 @@ class Request(Message):
         for i, item in enumerate(types):
             if not self.headers.get("accept"):
                 return item
-            mime = item if "/" in item else mimetypes.guess_type("x." + item)[0]
+            mime = (
+                item
+                if "/" in item
+                else EXTENSIONS.get(item.rsplit(".", 1)[-1].lower(), "").partition(";")[0]
+            )
             if not mime:
                 continue
             matches = [
