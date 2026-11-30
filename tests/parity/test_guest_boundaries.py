@@ -4,13 +4,12 @@ import json
 import os
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
-
-import wasmtime
 
 from pykardia.hmr import ModuleGraph, WasmSource
 from pykardia.hmr.guest import guest_module
-from pykardia.hmr.wasm import WasmCode
+from pykardia.hmr.wasm import WasmGuest
 from tests.hmr.wat import wat
 from tests.parity.python_guest.boundaries import fixtures
 
@@ -20,11 +19,7 @@ class GuestBoundaryTests(unittest.TestCase):
 
     def test_relative_dependencies_drop_excess_parent_segments(self) -> None:
         """Read real WASM metadata with the source's lexical PathBuf::pop behavior."""
-        engine = wasmtime.Engine()
-        code = WasmCode(
-            engine,
-            wasmtime.Module(engine, wat({"deps": ["../../../dep", "..", "//dir//x"]}, [], "")),
-        )
+        code = WasmGuest.new(wat({"deps": ["../../../dep", "..", "//dir//x"]}, [], ""))
         # Windows treats the double leading separator as a UNC path.
         absolute = Path("//dir//x") if os.name == "nt" else Path("/dir/x")
         self.assertEqual(guest_module("file.wat", code).deps, ["dep", "", str(absolute)])
@@ -46,7 +41,10 @@ class GuestBoundaryTests(unittest.TestCase):
                         actual = "ok"
                     except Exception as error:
                         actual = str(error).replace(str(path), "<module>")
-                    if name in {"no_memory", "bounds"}:
+                    if (
+                        name in {"no_memory", "bounds"}
+                        and find_spec("pykardia_wasm_native") is None
+                    ):
                         self.assertTrue(
                             reference[name].startswith("error while executing at wasm backtrace:")
                         )

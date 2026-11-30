@@ -3,6 +3,7 @@
 from pykardia.hmr.action import HostAction, register_action
 from pykardia.hmr.dylib import DylibSource
 from pykardia.hmr.exit import ExitCause, GuestExit, GuestExited, GuestHandle, GuestStarted
+from pykardia.hmr.failure import GuestFailure, GuestFailureKind
 from pykardia.hmr.graph import (
     ExportKind,
     Exports,
@@ -35,7 +36,7 @@ from pykardia.hmr.process import (
     StdSpawner,
 )
 from pykardia.hmr.transaction import ImportFailure, ReconcileResult
-from pykardia.hmr.wasm import WasmSource
+from pykardia.hmr.wasm import WasmGuest, WasmLimits, WasmSource, set_macos_mach_ports
 
 __all__: list[str] = [
     "AbiInstance",
@@ -47,6 +48,8 @@ __all__: list[str] = [
     "Exports",
     "GuestChild",
     "GuestCode",
+    "GuestFailure",
+    "GuestFailureKind",
     "GuestCommand",
     "GuestExit",
     "GuestExited",
@@ -74,6 +77,9 @@ __all__: list[str] = [
     "Spawner",
     "StdSpawner",
     "WasmSource",
+    "WasmGuest",
+    "WasmLimits",
+    "set_macos_mach_ports",
     "WatchConfig",
     "guest_module",
     "guest_plugin",

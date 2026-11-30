@@ -29,6 +29,7 @@ from pykardia.core.json import dumps, loads
 from pykardia.core.plugin import PluginDef
 from pykardia.core.value import JsonValue
 from pykardia.hmr.exit import ExitCause, GuestHandle
+from pykardia.hmr.failure import GuestFailure, GuestFailureKind
 from pykardia.hmr.graph import ModuleCode, ModuleSource
 from pykardia.hmr.guest import (
     CallControl,
@@ -245,10 +246,13 @@ class ProcessSource(ModuleSource):
 class Fault(Exception):
     """An exchange cannot go on: the process is gone, or must be killed for ``kill``."""
 
-    def __init__(self, message: str, kill: bool) -> None:
+    def __init__(
+        self, message: str, kill: bool, kind: GuestFailureKind = GuestFailureKind.Killed
+    ) -> None:
         """Record the reason and whether the guest must still be killed."""
         super().__init__(message)
         self.kill = kill
+        self.kind = kind
 
 
 class _Pending:
@@ -397,7 +401,7 @@ class ProcessInstance(GuestInstance):
         ):
             with self.pending_lock:
                 self.pending.pop(number, None)
-            raise Fault(str(timed_out()), True)
+            raise Fault(str(timed_out()), True, GuestFailureKind.Timeout)
         result = pending.result
         if isinstance(result, Fault):
             raise result
@@ -491,7 +495,13 @@ class ProcessInstance(GuestInstance):
             else:
                 assert isinstance(received, Closed)
                 # the pipe threads killed the guest for this reason; it is theirs to report
-                self.close_exchanges(Fault(received.reason or str(exited()), False))
+                self.close_exchanges(
+                    Fault(
+                        received.reason or str(exited()),
+                        False,
+                        GuestFailureKind.Killed if received.reason else GuestFailureKind.Exited,
+                    )
+                )
                 return
 
     def dispatch(self, message: JsonValue) -> None:
@@ -594,22 +604,27 @@ class ProcessInstance(GuestInstance):
             else:
                 item = self.shared.incoming.get(timeout=max(0.0, deadline - time.monotonic()))
         except queue.Empty:
-            raise Fault(str(timed_out()), True) from None
+            raise Fault(str(timed_out()), True, GuestFailureKind.Timeout) from None
         if isinstance(item, Message):
             return item.value
         if isinstance(item, Cancel):
             return item
         assert isinstance(item, Closed)
-        raise Fault(item.reason or str(exited()), False)
+        raise Fault(
+            item.reason or str(exited()),
+            False,
+            GuestFailureKind.Killed if item.reason else GuestFailureKind.Exited,
+        )
 
     def fault(self, fault: Fault) -> ValueError:
         """Break the instance; its exit report is published before the error is raised."""
-        self.broken = ValueError(str(fault))
+        failure = GuestFailure(fault.kind, str(fault))
+        self.broken = failure
         if fault.kill:
             self.shared.kill(ExitCause.KILLED, str(fault))
         self.close_exchanges(fault)
         self.shared.reap()
-        return ValueError(str(fault))
+        return failure
 
     def handle(self) -> GuestHandle:
         """Return the handle of the instance's process."""

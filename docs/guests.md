@@ -263,6 +263,23 @@ module = guest.module("plugins/jira")
 WASM 与动态库后端没有到运行中 guest 的通道：`emit` 与 detached host 上的调用在那里报错。
 `serve()` 支持版本 1 与 3；版本 2 由宿主侧兼容，与 Rust 的 `kardia-guest` 和 `kardia-hmr` 一致。
 
+## WASM 宿主的资源限制
+
+用 `WasmGuest.new(wat_or_bytes, WasmLimits(...))` 在内存中编译模块，或用
+`WasmSource(limits)` 为同一来源的模块设置预算。`fuel` 是每次导出的燃料预算，
+`timeout` 以秒计，按十毫秒的 epoch 中断，`memory` 以字节限制每个线性内存。
+燃料耗尽或超时后，该实例后续调用会继续报告同一类 `GuestFailure`。
+
+安装 `pykardia[host]` 默认使用 Wasmtime Python 绑定。举例来说，内存当前占一页，
+上限设为 65,536 字节时，guest 执行 `memory.grow 1` 会得到 `-1`，内存仍为一页，
+guest 可以处理这个返回值并继续运行。Rust kardia 宿主启用了
+`trap_on_grow_failure`，同一指令会立即终止本次调用并报告 `OutOfMemory`。
+安装 `pykardia[host-native]` 会安装完整宿主和独立的 `pykardia-wasm-native` 平台 wheel，
+采用与 Rust kardia 相同的 trap 语义。这个 extra 无需 Python 的 `wasmtime` 包。
+两种后端都安装时优先原生后端；已安装的原生包加载失败时会报告错误。
+只安装 `pykardia` 可使用纯 Python SDK，主包的 wheel 和源码安装都无需 Rust。
+导出 WASM 产物需要 `pykardia[export]`。
+
 ## 在 kardia 上运行
 
 这里导出的三种产物都能被 kardia（Rust 实现）直接加载，不需要写胶水代码。两边的约定只有上一节描述的协议本身，`kardia-hmr` 的 crate 文档是它的权威形式。

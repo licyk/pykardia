@@ -1,0 +1,20 @@
+[package]
+name = "pykardia-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lib]
+name = "_wasm"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+wasmtime = { version = "=51.0.0", default-features = false, features = ["cranelift", "runtime", "wat", "std"] }
+
+[profile.release]
+strip = "debuginfo"
+
+[profile.dev]
+debug = 0

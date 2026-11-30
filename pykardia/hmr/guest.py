@@ -24,6 +24,7 @@ from pykardia.core.value import JsonValue
 from pykardia.core.wire import from_slice
 from pykardia.hmr.action import ActionLoop, Registered
 from pykardia.hmr.exit import ExitCause, GuestExited, GuestHandle, GuestStarted
+from pykardia.hmr.failure import GuestFailure, GuestFailureKind
 from pykardia.hmr.graph import ExportKind, Exports, Imports, ModuleCode
 from pykardia.hmr.transaction import normalize
 
@@ -540,7 +541,10 @@ def watch_exit(ctx: Context, handle: GuestHandle) -> None:
             return
         fiber = ctx.fiber()
         ctx.emit(GuestExited(fiber, exit))
-        fiber.fail(ValueError(str(exit)))
+        kind = (
+            GuestFailureKind.Exited if exit.cause is ExitCause.EXITED else GuestFailureKind.Killed
+        )
+        fiber.fail(GuestFailure(kind, str(exit)))
 
     task = asyncio.get_running_loop().create_task(watch())
 
@@ -614,7 +618,7 @@ def gone(handle: GuestHandle | None) -> ValueError:
 
 def exited() -> ValueError:
     """Return the error of a call to a guest whose process has ended."""
-    return ValueError("the guest process exited")
+    return GuestFailure(GuestFailureKind.Exited, "the guest process exited")
 
 
 def timed_out() -> ValueError:

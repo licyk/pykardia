@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pykardia-wasm-native"
+version = "0.1.0"
+description = "Native Wasmtime guest backend for pykardia"
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+
+[tool.maturin]
+module-name = "pykardia_wasm_native._wasm"
+features = ["pyo3/extension-module"]
+locked = true
