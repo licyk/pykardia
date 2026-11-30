@@ -179,7 +179,7 @@ python -m pykardia.guest.export process examples/guest_counter.py Counter /tmp/p
 | `Meta.value(value)` | 导出 JSON 数据而非插件；null 表示没有 value 导出 |
 | `host.provide(key, value)` | 提供可调用服务，并发布其 JSON 视图；`key` 必须在 `Meta.provide` 中声明，否则宿主拒绝且不提供任何服务 |
 | `host.view(key)` | 读取已声明依赖的 JSON 视图 |
-| `host.invoke(key, method, args)` | 同步调用另一 guest 的服务 |
+| `host.invoke(key, method, args)` | 调用已声明依赖的 guest 服务或宿主注册的 HostAction |
 | `host.log(level, text)` | 发送宿主日志 |
 | `host.cancelled()` | 宿主是否已取消正在运行的导出；耗时的调用可据此提前结束（仅 `kardia-guest/2` 和 3 进程 guest） |
 | `host.detached()` | 返回可在 `apply` 之后长期保留的宿主句柄；版本 3 进程 guest 上可从任何线程、任何时刻调用（WASM/动态库与版本 1 无此通道，调用报错） |
@@ -306,3 +306,9 @@ cargo run -p kardia-hmr --example run_guest -- ./counter \
 - **动态库产物**要求宿主进程里有一套带 `_cffi_backend` 的 Python。宿主不是 Python 进程时（例如 Rust 测试），把构建所用解释器的 site-packages 放进 `PYTHONPATH` 即可。
 
 `tests/guest/test_kardia_interop.py` 覆盖了这条路径：它构建 kardia 的 `run_guest`，再让上面三种产物依次通过真实加载器，包括热重载。没有设置 `PYKARDIA_KARDIA` 时该测试跳过，所以本地跑全量测试不需要 kardia 检出；CI 会检出 `licyk/kardia` 并设置它。
+
+## 运行中更新配置与宿主动作
+
+三种传输都支持 `Guest.reconfigure(host, config)`。方法成功返回时，宿主保留当前实例和已有状态。默认实现、缺少对应导出或 guest 拒绝配置时，宿主重启该实例并使用新配置。
+
+宿主插件可用 `register_action(ctx, key, action)` 注册 `pykardia.hmr.HostAction`，根据实现覆写 `call(method, args)` 或 `call_async(method, args)`。guest 在元数据中声明对 key 的依赖后可通过 `host.invoke` 调用它。动作随注册插件清理。进程协议 v3 可以在等待宿主答复时继续处理其他请求，每个调用有独立的取消状态。

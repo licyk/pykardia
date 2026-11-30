@@ -38,7 +38,9 @@ python -m pip install 'pykardia[host]'
 pykardia examples/pykardia.yml
 ```
 
-它会加载示例 WASM 插件，并监听配置和插件文件。按 Ctrl-C 停止并清理资源。
+主包发布为 `py3-none-any` wheel，从主包源码构建也无需 Rust。选择 `pykardia[host-native]` 可安装包含 Rust Wasmtime 后端的完整宿主。原生 wheel 覆盖 Linux 和 macOS 的 x86_64、ARM64，以及 Windows x86_64。两个后端处理内存增长超限的差异见 [Guest 开发](docs/guests.md)。
+
+上面的命令会加载示例 WASM 插件，并监听配置和插件文件。按 Ctrl-C 停止并清理资源。
 `python -m pykardia` 与 `pykardia` 是等价入口；不传路径时读取 `pykardia.yml`。
 
 ## 使用文档
@@ -49,7 +51,7 @@ pykardia examples/pykardia.yml
 |---|---|
 | 编写插件、提供服务、管理资源 | [插件与服务](docs/plugins.md) |
 | 使用 YAML/JSON、分组、隔离和配置写回 | [配置应用](docs/configuration.md) |
-| 使用计时器、文件监听、事件和日志 | [常用服务](docs/resources.md) |
+| 使用文件系统、HTTP、WebSocket、Bridge、计时器和日志 | [常用服务](docs/resources.md) |
 | 更新正在运行的模块 | [热更新](docs/hot-reload.md) |
 | 编写、导出和加载独立插件 | [Guest 开发](docs/guests.md) |
 | 查找常用类型和方法 | [API 参考](docs/api.md) |

@@ -20,6 +20,7 @@ python -c 'import pykardia; print(pykardia.__version__)'
 
 基础安装只依赖 typing-extensions，支持核心 API 和进程 guest。
 配置驱动的 CLI、文件监听、配置解析及 WASM 宿主使用 `python -m pip install '.[host]'`。
+需要与 Rust kardia 相同的 WASM 内存增长限制时，安装 `python -m pip install '.[host-native]'`。这个 extra 从独立发行包安装原生后端，同时包含 CLI、配置、文件系统和网络服务。基础安装和主包源码构建都无需 Cargo。
 需要导出动态库或 WASM guest 时，使用 `python -m pip install '.[export]'`。
 
 ## 第一个插件

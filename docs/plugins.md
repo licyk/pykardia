@@ -135,3 +135,11 @@ async def session(ctx: Context) -> None:
 `ctx.isolate("greeting")` 创建隔离该服务的子 Context；在其中创建的插件可使用独立
 提供者。`ctx.intercept("service", metadata)` 为服务访问附加元数据；服务通过
 `Svc.caller()` 取得调用者上下文。不要把服务定义处的 Context 当成调用者 Context。
+
+## 故障恢复与清理
+
+同一 effect 上的 `dispose()` 共享清理结果。并发等待者都会观察到同一次清理的完成或异常。调用 `handle.leak()` 可将清理责任从 fiber 移交给持有该 handle 的代码，之后由持有者调用 `dispose()`。
+
+`fiber.set_recovery(policy)` 为插件设置故障处理。旧实例清理完成后，框架才调用决策函数或启动下一次尝试。`RecoveryPolicy.retry(...)` 和 `retry_delays(...)` 适合固定、指数退避和指定延迟序列。`RecoveryPolicy.host(callback)` 将失败阶段、原始异常及已重试次数交给应用。`fiber.recovery_state()` 可查询恢复进度，`fiber.retry_now()` 可提前执行已安排的重试。
+
+事件监听器的错误带有注册该监听器的 fiber 身份，可通过 `ctx.fiber_of(id)` 查询。`emit` 和 `bail` 报告错误后继续派发。`serial` 与 `parallel` 的调用者可以直接处理派发错误。

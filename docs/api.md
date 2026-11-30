@@ -11,7 +11,10 @@
 | `pykardia` | Context、PluginDef、Plugin、Fiber、Service、Svc、Injected、plugin、service | [插件与服务](plugins.md) |
 | `pykardia.prelude` | 常用核心接口，以及 Loader、Timer、TimerPlugin | [快速开始](getting-started.md) |
 | `pykardia.timer` | TimerExt、Ticks、Scheduled、Disposed | [常用服务](resources.md) |
-| `pykardia.fs` | Fs、FsPlugin、FsExt、WatchOptions、Watcher | [常用服务](resources.md) |
+| `pykardia.fs` | Fs、FsExt、FsProvider、LocalFsPlugin、MemoryFsPlugin、FileRef、DirRef、Watcher | [常用服务](resources.md) |
+| `pykardia.http` | HttpExt、RequestConfig、Body、EventStream、ClientSocket | [网络服务](resources.md#http-与-websocket) |
+| `pykardia.server` | ServerExt、Request、Response、Accept、WebSocket | [网络服务](resources.md#http-与-websocket) |
+| `pykardia.bridge` | Bridge、BridgeOptions、BridgeExt、BridgeError、RemoteService、SessionView | [Bridge 会话](resources.md#bridge-会话) |
 | `pykardia.logger_console` | ConsoleConfig、ConsoleExporter、ConsolePlugin | [日志](resources.md#日志) |
 | `pykardia.loader` | Catalog、Resolver、Loader、EntryHandle、TreeHandle | [配置应用](configuration.md) |
 | `pykardia.include` | Include、IncludeConfig、IncludePlugin | [配置应用](configuration.md#include-与写回) |
@@ -42,7 +45,7 @@
 | `await fiber.settled()` | 等待当前转换静止；Pending 也可静止 |
 | `await fiber.update(config)` | 更新 JSON 源配置并等待处理 |
 | `await fiber.restart()` | 请求重载当前实例；不清除 Failed 错误 |
-| `await fiber.fail(error)` | 从外部使实例失败：卸载并撤回其服务，直到 `update` 或替换清除错误 |
+| `await fiber.fail(error)` | 从外部使实例失败：卸载并撤回其服务，并按当前恢复策略处理故障 |
 | `await fiber.dispose()` | 释放子插件并等待清理 |
 | `ctx.provide(service)` | 按 Service 的 NAME 提供实例，返回 EffectHandle |
 | `ctx.provide_as(key, value)` | 按名称提供对象 |
@@ -95,3 +98,9 @@
 `pykardia.Error` 是保留底层异常身份的包装器，可调用 `as_std()` 或 `downcast_ref(Type)`。
 `pykardia.guest.Error` 用于 guest 主动向宿主报告业务错误，导入时注意区分。
 需要定位具体故障时参阅[故障排查](troubleshooting.md)。
+
+## 0.7 迁移基线
+
+本轮从 pykardia 0.6.0 的整体 Rust 对照点 `0ce472c` 跟进至 kardia 0.12.1 的 `e27e963`，覆盖两个提交之间的 168 项提交。历史声明快照和旧 guest 协议样本保留各自的参考版本。跨仓库 CI 每次检出上游默认分支，覆盖 Rust guest 在 Python 宿主运行、Python 三种 guest 在 Rust 宿主运行，以及双向 JavaScript Bridge 会话。
+
+配置中的插件名继续使用 `fs`、`timer`、`hmr`。按字符串声明依赖、隔离或拦截服务的调用者须改用 `std:fs`、`std:timer`、`std:hmr`。网络服务键为 `std:http` 和 `std:server`。`loader`、`bridge` 使用各自原有名称。自定义解析器从条目作用域读取基准 URL，原先使用 `TreeHandle.base_dir` 的代码应改用 `FsExt(ctx.get(Fs)).base_url()`。

@@ -1,4 +1,4 @@
-# 计时器、文件监听、事件与日志
+# 文件系统、网络、Bridge、计时器与日志
 
 [文档首页](README.md)
 
@@ -56,7 +56,7 @@ import tempfile
 from pathlib import Path
 
 from pykardia import Context
-from pykardia.fs import Fs, FsExt, FsPlugin, WatchOptions
+from pykardia.fs import Fs, FsConfig, FsExt, FsPlugin, WatchOptions
 
 
 async def main() -> None:
@@ -66,7 +66,7 @@ async def main() -> None:
         path.write_text("before", encoding="utf-8")
         root = Context()
         try:
-            await root.plugin(FsPlugin, None).settled()
+            await root.plugin(FsPlugin, FsConfig()).settled()
             watcher = FsExt(root.get(Fs)).watch(directory, WatchOptions(filter=["*.txt"]))
             ready, changed = asyncio.Event(), asyncio.Event()
             watcher.on_ready(ready.set)
@@ -145,3 +145,27 @@ asyncio.run(main())
 
 `ctx.log_buffer()` 返回保留的日志记录，适合诊断加载失败；
 `ctx.set_log_buffer_size(size)` 设置缓冲大小。
+
+## 文件系统与挂载点
+
+`FsPlugin` 提供 `std:fs`，`LocalFsPlugin` 挂载本地文件，`MemoryFsPlugin` 可在 `mem:` 下提供内存文件。使用服务的插件声明对 `Fs.NAME` 的依赖。通过 `FsExt(ctx.get(Fs)).file(path)` 获取文件引用，可按需读取文本、字节或流。相对路径使用作用域的 `baseUrl` 解析。读取带版本的文件后，写回可传入 `WriteOptions(if_match=version, atomic=True)` 检测冲突并原子替换。provider 的能力通过 `capabilities()` 查询。
+
+## HTTP 与 WebSocket
+
+`HttpPlugin` 提供 `std:http`。用 `await HttpExt(ctx.get(Http)).request(url, config)` 发起请求，用 `ws(url)` 打开 WebSocket。支持流式响应、代理和 `noProxy`、重定向、压缩编码与服务器推送事件。通过当前插件的 Context 获取服务，插件卸载时会清理仍在进行的请求和连接。
+
+`ServerPlugin` 提供 `std:server`。通过 `ServerExt(ctx.get(Server))` 注册 HTTP 路由、中间件或 WebSocket 处理器。每个注册随调用者释放。内置 ACL 按策略限制请求，Static 通过文件系统 provider 提供目录与范围读取，Proxy 转发 HTTP 和 WebSocket。Echo 示例可直接运行。
+
+```sh
+pykardia examples/echo.yml
+# 在另一个终端运行
+curl --data 'hello' http://127.0.0.1:8765/echo
+```
+
+静态响应按文件内容探测 MIME，识别不到时使用与 kardia 相同的固定扩展名表。探测使用独立的 provider 流，原始响应可继续按块发送。对照测试使用上游 `server:prepare` 准备的样本。在 pykardia 仓库设置 `PYKARDIA_MIME_REFERENCE` 为该 kardia checkout 的路径，然后执行 `python -m unittest tests.server.test_mime_reference`，即可逐文件比较两个真实服务器的状态码、类型和响应体。
+
+## Bridge 会话
+
+应用创建 `hub = Bridge(BridgeOptions(timeout=5, max_in_flight=8))`，安装 `hub.plugin()`。传输层把解码后的 v1 请求交给 `await hub.handle(request, outbox)`。打开会话时传入同步的 `outbox(message) -> bool`，用返回值表示连接是否仍有效。`handle_with(request, client, owner, outbox)` 可用宿主确定的身份和 owner 打开会话。同一 client 重连会替换旧会话。
+
+插件用 `BridgeExt(ctx.get(Bridge)).expose(name, endpoint)` 暴露值或方法。客户端提供的服务可经 `ctx.live_as(name, RemoteService)` 查询，再通过 `await service.arc().call(method, args)` 调用。断连会撤回服务并结束待处理调用。向部分会话发送事件可用 `hub.emit_scoped(name, payload, lambda session: session.owner == owner)`。

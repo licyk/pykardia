@@ -33,20 +33,20 @@
 | `inject` | 额外依赖名列表，或依赖名到元数据的对象 |
 | `isolate` | 为指定服务建立私有或共享隔离范围 |
 | `intercept` | 为指定服务附加访问元数据 |
+| `recovery` | 故障恢复策略，默认 `{"mode":"manual"}` |
 
 条目会保留未知字段。建议为需要更新、移动或打补丁的条目显式设置稳定的 `id`。
 
 ## 内置插件和模块路径
 
-`pykardia.catalog()` 注册 `group`、`timer`、`logger-console`、`fs`、`include`。
+`pykardia.catalog()` 包含 `group`、`timer`、`logger-console`、`include`、`fs`、`fs:local`、`fs:memory`、`http`、`server` 以及 `server:acl`、`server:echo`、`server:proxy` 和 `server:static`。对应的 JS 包名也可以作为条目名称。
 CLI 另外注册 `hmr`。内置名称优先于同名文件路径。
 
 CLI 将 `.wasm` 和 `.wat` 文件作为 WASM guest 加载，其他文件扩展名交给动态库加载器。
 配置中的 Python 文件不会自动导入为 Python 插件。要使用自定义 Python 函数插件，
 需要通过下面的库 API 注册，或先[导出为 guest](guests.md)。
 
-CLI 的相对 guest 模块路径以启动时指定的配置文件目录为基准。
-嵌套 include 的 `path` 则相对于包含它的配置目录解析。
+CLI 根据条目所在组的 `std:fs` 解析相对 guest 模块路径。嵌套 include 把文档自身所在的目录 URL 传给子条目。自定义 `Resolver.resolve(ctx, name)` 可以通过这个 Context 取得同一作用域的服务。文件系统 provider 在 include 打开文档时确定，并负责最后一次写回。
 
 ## 在 Python 中注册插件
 
@@ -150,3 +150,15 @@ YAML 的 `!!js` 标签表示配置表达式，JSON 中对应 `{"__jsExpr": "表�
 表达式支持有限的 JS 风格运算、成员访问、条件和短路，不支持任意 Python/JavaScript
 程序或函数调用。服务访问仍受声明和隔离约束。
 表达式错误会附带配置字段和源码位置信息，处理方法见[故障排查](troubleshooting.md)。
+
+## 配置恢复策略
+
+例如下列条目在故障后以 250 毫秒为起点指数退避，最多重试三次。
+
+```yaml
+- id: backend
+  name: ./backend.wasm
+  recovery: {mode: retry, delayMs: 250, backoff: exponential, maxRetries: 3}
+```
+
+`manual` 等待人工操作。`delays` 接收一组 `delayMs` 和可选的 `windowMs`，用于限定重试次数和统计窗口。`host` 使用 `handler` 指定由 `loader.register_recovery_handler(name, callback)` 注册的决策函数。通过 loader 更新运行中条目的策略时，切回 manual 会取消待执行的自动重试。

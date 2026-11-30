@@ -26,12 +26,11 @@ HMR 重新读取发生变化的模块，并更新依赖这些模块的插件。�
 
 | 配置 | 默认值与含义 |
 |---|---|
-| `base` | 当前配置所属目录；无配置条目时从工作目录解析，可指定相对路径 |
 | `watch.enabled` | false；设为 true 开启模块文件监听 |
-| `watch.files` | `[".", "!**/.*", "!**/target"]`，相对 base 的过滤规则 |
+| `watch.files` | `[".", "!**/.*", "!**/target"]`，相对当前 `std:fs` 的本地目录 URL 的过滤规则 |
 | `watch.debounce` | 100，单位毫秒；收集一个安静窗口内的变化 |
 
-监听需要 Fs 服务，CLI 已安装。库模式下需要自行安装 `FsPlugin`。
+HMR 使用 `std:fs` 的本地 `baseUrl`。库模式下先安装 `FsPlugin`，需要读写本地文件时再挂载 `LocalFsPlugin`。CLI 已安装两者。原先使用 HMR 配置字段 `base` 的应用，请把该目录设在条目作用域的 `std:fs.baseUrl`。
 重载失败的路径会保留到下一批文件变更时重试；修复文件后保存即可再次触发。
 
 ## 在 Python 中手动触发
@@ -43,6 +42,7 @@ import asyncio
 from pathlib import Path
 
 from pykardia import Context
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Hmr, HmrExt, ModuleGraph, WasmSource
 
 
@@ -52,6 +52,7 @@ async def main() -> None:
     graph = ModuleGraph(WasmSource())
     root = Context()
     try:
+        await root.plugin(FsPlugin, FsConfig()).settled()
         await root.plugin_def(Hmr.plugin(graph)).settled()
         definition = graph.import_(str(path)).plugin_def
         assert definition is not None
