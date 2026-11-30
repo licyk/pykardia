@@ -52,7 +52,7 @@ def pattern(path: str) -> tuple[re.Pattern[str], list[str]]:
         escape, param, quoted, name, group, literal = token.groups()
         if param:
             names.append(quoted or name)
-            output.append("(.+?)" if param == "*" else "([^/]+?)")
+            output.append("(.+)" if param == "*" else "([^/]+?)")
         elif group:
             output.append("(?:" if group == "{" else ")?")
         else:
