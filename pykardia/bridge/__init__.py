@@ -3,7 +3,7 @@
 from pykardia.bridge.hub import PROTOCOL, Bridge, BridgeExt, BridgeOptions, Endpoint
 from pykardia.bridge.session import BridgeError, Outbox, RemoteService, SessionView
 
-__all__ = [
+__all__: list[str] = [
     "PROTOCOL",
     "Bridge",
     "BridgeError",

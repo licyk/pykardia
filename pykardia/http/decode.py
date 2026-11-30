@@ -5,13 +5,14 @@ from __future__ import annotations
 import sys
 import zlib
 from collections.abc import AsyncIterator
+from importlib import import_module
 
 import brotli
 
 if sys.version_info >= (3, 14):
     from compression import zstd
 else:
-    from backports import zstd
+    zstd = import_module("backports.zstd")
 
 
 async def decoded(source: AsyncIterator[bytes], coding: str) -> AsyncIterator[bytes]:

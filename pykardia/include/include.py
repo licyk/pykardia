@@ -378,7 +378,7 @@ class Include:
         text = self.dump(data)
         try:
             mode = (await self._provider.stat(self._url)).mode
-            read_only = mode is not None and mode & 0o222 == 0
+            read_only = mode is not None and mode & 0o200 == 0
         except FsError:
             read_only = False
         if read_only:

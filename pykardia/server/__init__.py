@@ -15,7 +15,7 @@ from pykardia.server.service import (
     WsRoute,
 )
 
-__all__ = [
+__all__: list[str] = [
     "Accept",
     "Blob",
     "Body",

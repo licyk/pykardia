@@ -60,9 +60,10 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(watcher._observer.is_alive())
         self.temp.cleanup()
 
-    @unittest.skipUnless(os.name == "posix", "requires POSIX FIFOs")
     async def test_fifo_rejected_before_watching(self) -> None:
         """A native watcher cannot deliver file-content changes for a FIFO."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("requires POSIX FIFOs")
         fifo = self.base / "fifo"
         os.mkfifo(fifo)
         with self.assertRaises(FsError) as caught:

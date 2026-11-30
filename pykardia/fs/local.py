@@ -155,7 +155,7 @@ class LocalFs(FsProvider):
             kind(info.st_mode),
             info.st_size,
             info.st_mtime,
-            stat.S_IMODE(info.st_mode) if os.name == "posix" else None,
+            stat.S_IMODE(info.st_mode),
             version(info),
         )
 
