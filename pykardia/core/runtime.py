@@ -42,6 +42,19 @@ class Completion(Generic[T]):
         """Retrieve an already-completed result for a synchronous state transition."""
         return self._future.result()
 
+    def forward_to(self, target: Future[T]) -> None:
+        """Publish this outcome to observers registered before the work started."""
+
+        def publish(source: Future[T]) -> None:
+            """Transfer the original value or exception to the shared result."""
+            error = source.exception()
+            if error is None:
+                target.set_result(source.result())
+            else:
+                target.set_exception(error)
+
+        self._future.add_done_callback(publish)
+
     async def wait(self) -> T:
         """Wait for the shared result while shielding work from waiter cancellation."""
         if self._future.done():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Awaitable, Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -32,7 +33,7 @@ class EffectCell:
         self.runtime = runtime
         self.label = label
         self._lock = threading.Lock()
-        self._active = True
+        self._disposal: Completion[None] | None = None
         self._closed = False
         self._detach: Callable[[], None] | None = None
         self._disposers: list[Disposer] = []
@@ -44,17 +45,19 @@ class EffectCell:
         with self._lock:
             self._detach = detach
 
-    def detach(self) -> None:
+    def detach(self) -> bool:
         """Remove this cell from its direct owner, at most once."""
         with self._lock:
             detach, self._detach = self._detach, None
         if detach is not None:
             detach()
+            return True
+        return False
 
     def is_active(self) -> bool:
         """Report whether disposal has started."""
         with self._lock:
-            return self._active
+            return self._disposal is None
 
     def push_disposer(self, disposer: Disposer) -> None:
         """Collect an inverse, or run it immediately after final cleanup closed the cell."""
@@ -85,14 +88,21 @@ class EffectCell:
     def dispose(self) -> Disposal:
         """Start cleanup once; let in-flight setup finish cooperatively before draining."""
         with self._lock:
-            if not self._active:
-                return Disposal(Completion.ready(None))
-            self._active = False
+            if self._disposal is not None:
+                return Disposal(self._disposal)
+            # An inverse can call dispose again before its synchronous prefix returns.
+            shared: Future[None] = Future()
+            self._disposal = Completion(shared)
             setup = self._setup
         self.detach()
         if setup is None:
-            return run_sequence(self.runtime, self.take_disposers(close=True))
-        return Disposal(self.runtime.spawn(self._dispose_after_setup(setup)))
+            disposal = run_sequence(self.runtime, self.take_disposers(close=True))
+        else:
+            disposal = Disposal(self.runtime.spawn(self._dispose_after_setup(setup)))
+        disposal._completion.forward_to(shared)
+        with self._lock:
+            self._disposal = disposal._completion
+        return disposal
 
     async def _dispose_after_setup(self, setup: Completion[None]) -> None:
         """Ignore the separately reported setup failure and finish all remaining inverses."""
@@ -150,6 +160,10 @@ class EffectHandle:
     def dispose(self) -> Disposal:
         """Start cleanup immediately and return its cancellation-independent completion."""
         return self._cell.dispose()
+
+    def leak(self) -> bool:
+        """Take responsibility for disposal and report whether the fiber owned the effect."""
+        return self._cell.detach()
 
     def ready(self) -> Completion[None]:
         """Observe setup's outcome, which is distinct from the cleanup result."""

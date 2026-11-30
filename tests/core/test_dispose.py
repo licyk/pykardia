@@ -22,6 +22,37 @@ class DisposeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sequence, [1])
         self.assertEqual(root.fiber().effects(), [])
 
+    async def test_repeated_dispose_observes_the_same_error(self) -> None:
+        """Both observers wait for the single cleanup and receive its original failure."""
+        root = Context()
+        gate = asyncio.Event()
+        error = ValueError("cleanup")
+
+        async def cleanup() -> None:
+            """Keep the inverse pending until both observers have registered."""
+            await gate.wait()
+            raise error
+
+        handle = root.defer("gated", Disposer.future(cleanup))
+        first, second = handle.dispose(), handle.dispose()
+        self.assertFalse(second.is_ready())
+        gate.set()
+        self.assertEqual(
+            await asyncio.gather(first, second, return_exceptions=True), [error, error]
+        )
+
+    async def test_leak_transfers_disposal_to_caller(self) -> None:
+        """Disposing the owner leaves a leaked effect active until explicit disposal."""
+        root = Context()
+        cleaned = asyncio.Event()
+        effect = root.on_dispose(cleaned.set)
+        self.assertTrue(effect.leak())
+        self.assertFalse(effect.leak())
+        await root.fiber().dispose()
+        self.assertFalse(cleaned.is_set())
+        await effect.dispose()
+        self.assertTrue(cleaned.is_set())
+
     async def test_yield_dispose(self) -> None:
         """Adopt nested effects, preserving tree introspection and sequential LIFO cleanup."""
         root = Context()
