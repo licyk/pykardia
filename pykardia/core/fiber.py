@@ -11,6 +11,7 @@ from pykardia.core.effect import EffectHandle, EffectMeta
 from pykardia.core.events import ConfigCommitted, UpdateHook
 from pykardia.core.key import FiberId
 from pykardia.core.plugin import Inject, PluginDef, RuntimeKey
+from pykardia.core.recovery import RecoveryPolicy, RecoveryState, Supervisor
 from pykardia.core.runtime import Completion
 from pykardia.core.scope import Scope
 from pykardia.core.state import State
@@ -201,6 +202,38 @@ class Fiber:
         except Exception as error:
             return Completion.failed(error)
         return self.settled()
+
+    def set_recovery(self, policy: RecoveryPolicy) -> None:
+        """Replace this fiber's supervisor and cancel any pending restart."""
+        if self.is_root():
+            raise ValueError("the root context cannot be automatically recovered")
+
+        def install(state: State) -> None:
+            """Install the policy, observing an already settled failure as well."""
+            state.assert_active(self.id())
+            fiber = state.fibers[self.id()]
+            if fiber.recovery is not None:
+                fiber.recovery.cancel()
+            fiber.recovery = Supervisor(policy.handler, policy.window) if policy.handler else None
+            state.schedule_recovery(self.id())
+
+        self._context._root.run(install)
+
+    def recovery_state(self) -> RecoveryState:
+        """Return the current supervisor's retry count and scheduled delay."""
+        supervisor = self._context._root.read(
+            lambda state: data.recovery if (data := state.fibers.get(self.id())) else None
+        )
+        return supervisor.state if supervisor is not None else RecoveryState()
+
+    def retry_now(self) -> None:
+        """Run the scheduled recovery without waiting for its delay."""
+        supervisor = self._context._root.read(
+            lambda state: data.recovery if (data := state.fibers.get(self.id())) else None
+        )
+        if supervisor is None:
+            raise ValueError("this fiber has no automatic recovery to retry now")
+        supervisor.retry_now()
 
     def fail(self, error: BaseException) -> Awaitable[None]:
         """Fail the fiber from outside, as a load raising ``error`` would.

@@ -31,6 +31,7 @@ from pykardia.core.id_table import IdTable
 from pykardia.core.key import FiberId, ImplId, Key, RealmId
 from pykardia.core.logger import Level, Logger
 from pykardia.core.plugin import Inject, PluginDef, RuntimeKey
+from pykardia.core.recovery import Phase, Supervisor
 from pykardia.core.scope import FiberScope, Scope
 from pykardia.core.status import FiberState
 from pykardia.core.value import JsonValue
@@ -77,6 +78,8 @@ class FiberData:
     committed: dict[Key, ImplId] | None = None
     inertia: bool = False
     error: BaseException | None = None
+    phase: Phase = Phase.Running
+    recovery: Supervisor | None = None
     provisions: list[ImplId] = field(default_factory=list)
     draining: bool = False
     withdrawn: list[ImplId] = field(default_factory=list)
@@ -222,6 +225,9 @@ class State:
         if fiber is None or fiber.removed:
             return
         fiber.removed = True
+        if fiber.recovery is not None:
+            fiber.recovery.cancel()
+            fiber.recovery = None
         scope = fiber.scope
         self.emit(lambda root: PluginRemoved(root.fiber_at(identity, scope)))
         if fiber.runtime is not None and fiber.runtime in self.runtimes:
@@ -453,6 +459,7 @@ class State:
         if fiber.error is not None or fiber.removed:
             return
         fiber.error = error
+        fiber.phase = Phase.Running
         previous, fiber.target = fiber.target, None
         self.log(identity, Level.Error, error)
         if fiber.inertia:
@@ -484,6 +491,10 @@ class State:
         if old is new:
             return
         scope = fiber.scope
+        if old is FiberState.Failed and fiber.recovery is not None:
+            fiber.recovery.interrupt()
+        if new is FiberState.Failed:
+            self.schedule_recovery(identity)
         self.emit(lambda root: StatusChanged(root.fiber_at(identity, scope), old, new))
         if old is not FiberState.Active and new is not FiberState.Active:
             return
@@ -491,6 +502,20 @@ class State:
             binding = self.impls[provision]
             if self.store.get(binding.realm) == provision:
                 self.notify(binding.key, binding.realm)
+
+    def schedule_recovery(self, identity: FiberId) -> None:
+        """Run the installed policy outside the state lock on the root's loop."""
+        fiber = self.fibers[identity]
+        supervisor, error, phase = fiber.recovery, fiber.error, fiber.phase
+        if supervisor is not None and error is not None and fiber.state is FiberState.Failed:
+
+            def start(root: Root) -> None:
+                """Run user policy on the runtime loop after publishing the failed state."""
+                root.driver.spawn(
+                    supervisor.recover(root.fiber_at(identity, fiber.scope), error, phase)
+                )
+
+            self.actions.append(start)
 
     def begin_reload(self, identity: FiberId) -> None:
         """Commit dependencies and acquire their guards before scheduling apply."""
@@ -521,6 +546,7 @@ class State:
             self.log(identity, Level.Error, error)
             if fiber.episode == fiber.target:
                 fiber.error = error
+                fiber.phase = Phase.Start
                 fiber.target = None
         if fiber.episode == fiber.target:
             fiber.inertia = False
