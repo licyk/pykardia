@@ -17,7 +17,7 @@ Python 起点为 ce7385c（0.6.0）。全项目冻结的 Rust 参考是 scripts/
 | 完成 | Timer、watcher、YAML | 修复 throttle 回调重入丢失尾调用句柄、拒绝不可监听的特殊文件、区分 YAML 前向别名与缺失锚点。 |
 | 完成 | Fs 与 provider | URL 与目录基准、按作用域和前缀挂载、能力与错误、流和切片、条件/原子写、移动、删除、目录及符号链接；实现本地及内存 provider，共用上游 11 项一致性用例。 |
 | 完成 | 服务键与配置路径 | 使用 std:fs、std:timer、std:hmr，保留插件名称及 loader 键；Resolver 接收条目所在组的 Context；移除旧 base_dir 链及 HMR base；include 持有 provider 至最终写回，CLI 从本地 provider 启动；验证嵌套配置、guest 和 HMR。 |
-| 待办 | HTTP 客户端 | std:http 请求、响应和流、超时、代理与 noProxy、WebSocket、data:、增量事件流及随 owner 释放。 |
+| 完成 | HTTP 客户端 | std:http 请求、响应和流、超时、代理与 noProxy、WebSocket、data:、增量事件流及随 owner 释放。 |
 | 待办 | Server | std:server 路由及生命周期、HTTP 请求和响应、表单、内容协商、流、WebSocket、错误隔离；真实套接字验收。 |
 | 待办 | Server 扩展 | ACL、Echo、Static 与 Proxy，覆盖主机策略、静态 MIME/目录/范围、前缀和请求头映射、WebSocket 转发与卸载。 |
 | 待办 | Bridge | v1 双向会话协议、生命周期服务、身份和 owner、定向事件、调用上限、端点及会话超时、断开和重连；与上游客户端对照。 |
