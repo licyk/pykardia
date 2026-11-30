@@ -26,10 +26,11 @@ from pykardia.hmr.transaction import normalize
 
 
 class Export(Enum):
-    """The four operations of the guest ABI."""
+    """The lifecycle and call operations of the guest ABI."""
 
     META = "meta"
     APPLY = "apply"
+    RECONFIGURE = "reconfigure"
     CALL = "call"
     DISPOSE = "dispose"
 
@@ -479,6 +480,17 @@ def bridge(
             await asyncio.to_thread(check_meta, slot, meta)
         input = dumps({"config": config, "imports": imports})
         await asyncio.to_thread(run, slot, Export.APPLY, input, CallControl())
+
+        async def reconfigure(next_config: JsonValue) -> bool:
+            """Offer the updated config with the same static imports as apply."""
+            payload = dumps({"config": next_config, "imports": imports})
+            try:
+                await asyncio.to_thread(run, slot, Export.RECONFIGURE, payload, CallControl())
+            except Exception:
+                return False
+            return True
+
+        ctx.on_update_with(JsonValue, reconfigure)
         if handle is not None:
             watch_exit(ctx, handle)
 
@@ -533,7 +545,7 @@ def run(slot: Slot, export: Export, input: bytes, control: CallControl) -> bytes
     try:
         if control.is_cancelled():
             raise ValueError("the guest call was cancelled")
-        if export is Export.CALL:
+        if export is Export.CALL and slot.handle is not None and slot.handle.protocol() == 3:
             instance = slot.instance
             if instance is None:
                 raise gone(slot.handle)

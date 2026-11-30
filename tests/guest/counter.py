@@ -96,6 +96,12 @@ class Counter(Guest[CounterConfig]):
             return "slept"
         return super().call(host, request)
 
+    def reconfigure(self, host: Host, config: CounterConfig) -> None:
+        """Add a positive configuration to retained state and refuse negative values."""
+        if config.initial < 0:
+            raise Error("restart required")
+        self.count += config.initial
+
     def dispose(self, host: Host) -> None:
         """Report release through the original host logging ABI."""
         host.log(Level.Info, "Python guest disposed")

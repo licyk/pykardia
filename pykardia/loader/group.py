@@ -16,9 +16,13 @@ def group_plugin() -> PluginDef:
         """Create the child group and retain both its update hook and stop inverse."""
         loader = ctx.get(Loader).arc()
         group = loader.new_subgroup(ctx)
-        ctx.on_update_with(
-            JsonValue, lambda value: group.update(value if isinstance(value, list) else [])
-        )
+
+        async def update(value: JsonValue) -> bool:
+            """Reconcile child entries and claim the configuration update."""
+            await group.update(value if isinstance(value, list) else [])
+            return True
+
+        ctx.on_update_with(JsonValue, update)
         ctx.defer("group", Disposer.new(group.stop))
         await group.update(config if isinstance(config, list) else [])
 

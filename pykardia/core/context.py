@@ -445,15 +445,15 @@ class Context:
     def on_update(self, config_type: TypeForm[C], accept: Callable[[C], bool]) -> EffectHandle:
         """Offer matching decoded updates, including raw JSON; True keeps the current episode."""
         return self.on_update_with(
-            config_type, lambda config: Completion.ready(None) if accept(config) else None
+            config_type, lambda config: Completion.ready(True) if accept(config) else None
         )
 
     def on_update_with(
-        self, config_type: TypeForm[C], accept: Callable[[C], Awaitable[None] | None]
+        self, config_type: TypeForm[C], accept: Callable[[C], Awaitable[bool] | None]
     ) -> EffectHandle:
         """Register an update hook that may take ownership of completion without restarting."""
 
-        def offer(config: object) -> Awaitable[None] | None:
+        def offer(config: object) -> Awaitable[bool] | None:
             """Match the decoded concrete configuration or a raw JSON Value declaration."""
             matches = type(config) is config_type or (
                 config_type == JsonValue

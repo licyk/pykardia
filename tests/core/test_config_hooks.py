@@ -83,13 +83,14 @@ class ConfigHookTests(unittest.IsolatedAsyncioTestCase):
         trace: list[str] = []
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def accepted() -> None:
+        async def accepted() -> bool:
             """Hold an accepted update's own completion without restarting the episode."""
             entered.set()
             await release.wait()
             trace.append("finished")
+            return True
 
-        def accept(config: Settings) -> Awaitable[None]:
+        def accept(config: Settings) -> Awaitable[bool]:
             """Accept the decoded value and return an independently observable future."""
             trace.append(f"accept {config.value}")
             return accepted()

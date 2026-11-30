@@ -130,10 +130,10 @@ class Listener:
 class UpdateHook:
     """A removable hook offering decoded configurations to a typed callback."""
 
-    accept: Callable[[object], Awaitable[None] | None]
+    accept: Callable[[object], Awaitable[bool] | None]
     removed: bool = False
 
-    def offer(self, config: object) -> Awaitable[None] | None:
+    def offer(self, config: object) -> Awaitable[bool] | None:
         """Skip hooks removed after an update took its listener snapshot."""
         return None if self.removed else self.accept(config)
 

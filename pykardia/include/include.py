@@ -7,7 +7,7 @@ import errno
 import os
 import threading
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,16 +160,19 @@ class Include:
             raise ValueError(f'extension "{filename.suffix[1:]}" not supported')
         include = Include(ctx, loader, filename, config, rename)
 
-        def update(next_: IncludeConfig) -> Awaitable[None] | None:
+        async def update(next_: IncludeConfig) -> bool:
             """Apply patches in place; path or watch changes require a fresh episode."""
             if next_.path != config.path or next_.watch != include._watch:
-                return None
+                return False
             patches = deepcopy(next_.patches)
             ensure_insert_ids(patches, lambda id: False)
             with include._lock:
                 include._state.patches = patches
                 include.schedule_apply()
-                return include._state.applying or Completion.ready(None)
+                applying = include._state.applying
+            if applying is not None:
+                await applying
+            return True
 
         ctx.on_update_with(IncludeConfig, update)
         if config.watch:

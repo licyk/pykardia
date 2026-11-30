@@ -66,7 +66,11 @@ class WasmInstance(AbiInstance):
                 return 0
             raise ValueError(f"failed to find function export `{name}`")
         signature = function.type(self.store)
-        params = [wasmtime.ValType.i32()] if export in (Export.APPLY, Export.CALL) else []
+        params = (
+            [wasmtime.ValType.i32()]
+            if export in (Export.APPLY, Export.RECONFIGURE, Export.CALL)
+            else []
+        )
         results = [] if export is Export.DISPOSE else [wasmtime.ValType.i32()]
         for field, expected, actual in (
             ("parameters", params, signature.params),

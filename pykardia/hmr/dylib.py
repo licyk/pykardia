@@ -80,6 +80,12 @@ class DylibCode(GuestCode):
             [ctypes.c_void_p, ctypes.POINTER(HostApi), ctypes.c_size_t],
             ctypes.c_int32,
         )
+        self.reconfigure = getattr(library, symbol(library, "reconfigure"), None)
+        if self.reconfigure is not None:
+            self.reconfigure.argtypes, self.reconfigure.restype = (
+                self.apply.argtypes,
+                ctypes.c_int32,
+            )
         self.call = getattr(library, symbol(library, "call"))
         self.call.argtypes, self.call.restype = self.apply.argtypes, ctypes.c_int32
         self.dispose = getattr(library, symbol(library, "dispose"))
@@ -112,7 +118,9 @@ class DylibInstance(AbiInstance):
         if export is Export.DISPOSE:
             self.code.dispose(self.state, ctypes.byref(self.api))
             return 0
-        function = self.code.apply if export is Export.APPLY else self.code.call
+        function = getattr(self.code, export.value)
+        if function is None:
+            raise ValueError("this guest cannot be reconfigured")
         return function(self.state, ctypes.byref(self.api), len(self.host.message))
 
     def close(self) -> None:

@@ -78,6 +78,22 @@ class ProcessSdkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             first.call("view", "missing")
 
+    async def test_reconfigure_or_restart(self) -> None:
+        """Keep state on acceptance and construct a fresh instance after refusal."""
+        definition = self.graph.import_(str(self.path)).plugin_def
+        assert definition is not None
+        fiber = self.root.plugin_def(definition, {"initial": 2})
+        await fiber.settled()
+        service = self.root.get_as("counter", GuestService).arc()
+        self.assertEqual(service.call("increment", 5), 7)
+        await fiber.update({"initial": 10})
+        self.assertIs(self.root.get_as("counter", GuestService).arc(), service)
+        self.assertEqual(service.call("increment", 0), 17)
+        await fiber.update({"initial": -1})
+        replacement = self.root.get_as("counter", GuestService).arc()
+        self.assertIsNot(replacement, service)
+        self.assertEqual(replacement.call("increment", 0), -1)
+
     async def test_default_config_errors_and_application_prints(self) -> None:
         """Null uses typed defaults; errors and application prints leave the protocol usable."""
         guest = await self.start(self.root, None)

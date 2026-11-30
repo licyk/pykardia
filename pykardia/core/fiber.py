@@ -138,8 +138,13 @@ class Fiber:
             for hook in hooks:
                 handled = hook.offer(decoded)
                 if handled is not None:
-                    return handled
+                    return root.driver.spawn(self._finish_update(handled))
         return self.restart()
+
+    async def _finish_update(self, handled: Awaitable[bool]) -> None:
+        """Restart if a hook declines after attempting the live update."""
+        if not await handled:
+            await self.restart()
 
     def error(self) -> BaseException | None:
         """Return the current episode's error without changing its identity."""
