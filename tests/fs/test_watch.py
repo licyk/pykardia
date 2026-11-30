@@ -18,6 +18,7 @@ from pykardia.fs import (
     Filter,
     Fs,
     FsCode,
+    FsConfig,
     FsError,
     FsExt,
     FsPlugin,
@@ -42,7 +43,7 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory(dir=Path.cwd())
         self.base = Path(self.temp.name)
         self.root = Context()
-        await self.root.plugin(FsPlugin, None).settled()
+        await self.root.plugin(FsPlugin, FsConfig()).settled()
 
         async def apply(ctx: Context, config: JsonValue) -> None:
             """Provide the actual resource-owning consumer context."""

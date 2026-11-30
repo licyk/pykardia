@@ -11,7 +11,7 @@ from pathlib import Path
 import async_timeout
 
 from pykardia import Context, JsonValue
-from pykardia.fs import FsPlugin
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import Exports, Hmr, HmrExt, Imports, ModuleCode, ModuleGraph
 from pykardia.hmr.watch import batches
 from pykardia.loader import Catalog, Loader, TreeBackend
@@ -52,7 +52,7 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
     async def setup_app(self, watch: JsonValue = None) -> Loader:
         """Install the real loader, fs provider and verbose HMR watch."""
         await self.root.plugin_def(Loader.plugin(self.graph)).settled()
-        await self.root.plugin(FsPlugin, None).settled()
+        await self.root.plugin(FsPlugin, FsConfig()).settled()
         config: JsonValue = {
             "base": str(self.base),
             "watch": {"enabled": True, "debounce": 100} if watch is None else watch,

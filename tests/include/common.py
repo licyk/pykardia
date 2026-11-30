@@ -7,7 +7,7 @@ from pathlib import Path
 import async_timeout
 
 from pykardia import Context, JsonValue, PluginDef
-from pykardia.fs import FsPlugin
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.include import Include, IncludePlugin
 from pykardia.loader import Loader, builtins
 from tests.loader.common import Counter
@@ -25,7 +25,7 @@ class IncludeCase(unittest.IsolatedAsyncioTestCase):
         self.catalog.register(IncludePlugin)
         self.counter = Counter()
         self.catalog.register_def("worker", self.counter.definition())
-        await self.root.plugin(FsPlugin, None).settled()
+        await self.root.plugin(FsPlugin, FsConfig()).settled()
         await self.root.plugin_def(Loader.plugin(self.catalog)).settled()
         self.loader = self.root.get(Loader).arc()
 

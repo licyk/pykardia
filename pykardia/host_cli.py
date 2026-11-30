@@ -10,7 +10,7 @@ from types import FrameType
 from pykardia.catalog import catalog
 from pykardia.core.context import Context
 from pykardia.core.plugin import PluginDef
-from pykardia.fs import FsPlugin
+from pykardia.fs import FsConfig, FsPlugin
 from pykardia.hmr import DylibSource, Hmr, ModuleCode, ModuleGraph, ModuleSource, WasmSource
 from pykardia.loader import Catalog, Loader, Resolver
 from pykardia.logger_console import ConsoleConfig, ConsoleExporter
@@ -36,7 +36,7 @@ async def start(path: str) -> int:
 async def run(root: Context, path: str) -> None:
     """Boot console, fs, loader and watched include in source order, then await Ctrl-C."""
     root.add_exporter(ConsoleExporter(ConsoleConfig()))
-    root.plugin(FsPlugin, None)
+    root.plugin(FsPlugin, FsConfig())
     plugins = catalog()
     graph = ModuleGraph(GuestFiles())
     plugins.register_def("hmr", Hmr.plugin(graph)).alias("@cordisjs/plugin-hmr", "hmr")
