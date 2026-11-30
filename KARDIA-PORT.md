@@ -11,7 +11,7 @@ Python 起点为 ce7385c（0.6.0）。全项目冻结的 Rust 参考是 scripts/
 | 完成 | Core 恢复 | 在清理完成后按启动或运行故障选择 manual、retry、delays 或宿主回调；限制次数、退避、窗口、调度事件、查询和提前重试，释放时取消。 |
 | 完成 | Loader 恢复 | 解析并应用 recovery，支持注册命名宿主回调和在线切换策略；验证失败条目隔离及切换 manual 后取消。 |
 | 完成 | Guest 配置更新 | Python 宿主调用已有 reconfigure，支持异步拒绝后的重启；process、dylib、WASM 均验收保留状态与回退。 |
-| 待办 | Guest 宿主动作 | 生命周期内注册同步及异步 HostAction，三种传输可调用；进程读取不阻塞，按调用隔离并释放取消的等待者，修正过期取消及 detached 语义。 |
+| 完成 | Guest 宿主动作 | 生命周期内注册同步及异步 HostAction，三种传输可调用；进程读取不阻塞，按调用隔离并释放取消的等待者，修正过期取消及 detached 语义。 |
 | 待办 | WASM 与 guest 失败类型 | 公开字节/WAT 构造的 WasmGuest、fuel、epoch 超时、内存限制和 macOS trap 设置；区分 trap、燃料、内存、超时、进程退出/终止、线程失败和业务错误。 |
 | 待办 | Timer、watcher、YAML | 修复 throttle 回调重入丢失尾调用句柄、拒绝不可监听的特殊文件、区分 YAML 前向别名与缺失锚点。 |
 | 待办 | Fs 与 provider | URL 与目录基准、按作用域和前缀挂载、能力与错误、流和切片、条件/原子写、移动、删除、目录及符号链接；实现本地及内存 provider，共用上游 11 项一致性用例。 |

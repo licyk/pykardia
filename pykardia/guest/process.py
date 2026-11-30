@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 from pykardia.core.json import dumps, loads
 from pykardia.core.value import JsonValue
 from pykardia.guest.abi import reply_value
-from pykardia.guest.api import CANCELLATION, Error, Guest, Host, Level
+from pykardia.guest.api import Error, Guest, Host, Level
 from pykardia.guest.runtime import Runtime
 
 C = TypeVar("C")
@@ -41,6 +41,7 @@ class Channel(Host):
         self.threading: types.ModuleType = cast(types.ModuleType, _ABSENT)
         self.queue: queue.Queue[JsonValue] | None = None
         self.id: int | None = None
+        self.active: dict[int, bool] = {}
         self.seq = itertools.count()
         self.replies: dict[int, queue.Queue[JsonValue]] = {}
         self.replies_lock: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
@@ -58,6 +59,7 @@ class Channel(Host):
         other.threading = self.threading
         other.replies_lock = self.replies_lock
         other.queue = self.queue
+        other.active = self.active
         other.seq = self.seq
         other.replies = self.replies
         return other
@@ -65,6 +67,18 @@ class Channel(Host):
     def is_detached(self) -> bool:
         """Report whether the host reaches the host outside an export (version 3)."""
         return self.queue is not None
+
+    def cancelled(self) -> bool:
+        """Report cancellation of this export; a detached host has no export ID."""
+        with self.replies_lock:
+            return self.id is not None and self.active.get(self.id, False)
+
+    def done(self, status: int) -> None:
+        """Release the export's cancellation flag before announcing completion."""
+        with self.replies_lock:
+            if self.id is not None:
+                self.active.pop(self.id, None)
+        self.send({"done": status})
 
     def read(self) -> JsonValue:
         """Read one valid JSON line from stdin, raising EOF when it closes or is invalid."""
@@ -152,7 +166,9 @@ class Channel(Host):
                 if "ping" in obj:
                     self.write({"pong": obj["ping"]})
                 elif (cancel := obj.get("cancel")) is not None and type(cancel) is int:
-                    CANCELLATION.cancel(cancel)
+                    with self.replies_lock:
+                        if cancel in self.active:
+                            self.active[cancel] = True
                 elif (seq := obj.get("seq")) is not None and type(seq) is int:
                     if "result" in obj or "error" in obj:
                         with self.replies_lock:
@@ -160,6 +176,9 @@ class Channel(Host):
                         if answer is not None:
                             answer.put(message)
                 else:
+                    if type(identity := obj.get("id")) is int:
+                        with self.replies_lock:
+                            self.active[identity] = False
                     self.queue.put(message)
         except (EOFError, OSError, ValueError):
             self.queue.put(EOF)
@@ -304,12 +323,10 @@ def serve_v3(guest: type[Guest[C]], runtime: Runtime[C], channel: Channel) -> No
                 continue
             calls.wait()
             channel.id = identity
-            CANCELLATION.begin(identity)
             status, output = runtime.dispatch(export, channel, input_bytes)
             if output is not None:
                 channel.send({"output": output.decode("utf-8", errors="replace")})
-            channel.send({"done": status})
-            CANCELLATION.end()
+            channel.done(status)
             channel.id = None
             if export == "dispose":
                 return
@@ -347,15 +364,13 @@ def run_call(
     """Run one ``call`` export on its thread and report its end."""
     host = channel._shared()
     host.id = identity
-    CANCELLATION.begin(identity)
     try:
         status, output = runtime.dispatch("call", host, input_bytes)
         if output is not None:
             host.send({"output": output.decode("utf-8", errors="replace")})
-        host.send({"done": status})
     finally:
-        CANCELLATION.end()
         calls.leave()
+    host.done(status)
 
 
 def deliver_event(runtime: Runtime[C], channel: Channel, obj: dict[str, JsonValue]) -> None:

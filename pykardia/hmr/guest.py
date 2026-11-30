@@ -8,6 +8,7 @@ import time
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
@@ -15,11 +16,13 @@ from pathlib import Path
 
 from pykardia.core.cleanup import Disposer
 from pykardia.core.context import Context
+from pykardia.core.error import AccessError
 from pykardia.core.json import dumps, loads
 from pykardia.core.logger import Level, Logger
 from pykardia.core.plugin import PluginDef
 from pykardia.core.value import JsonValue
 from pykardia.core.wire import from_slice
+from pykardia.hmr.action import ActionLoop, Registered
 from pykardia.hmr.exit import ExitCause, GuestExited, GuestHandle, GuestStarted
 from pykardia.hmr.graph import ExportKind, Exports, Imports, ModuleCode
 from pykardia.hmr.transaction import normalize
@@ -198,6 +201,7 @@ class GuestHost:
         self._provide = frozenset(meta.provide if meta is not None else ())
         self.message = b""
         self.output = b""
+        self._actions: ActionLoop | None = None
 
     def context(self) -> Context | None:
         """Return the fiber's context, or ``None`` while module metadata is read."""
@@ -234,13 +238,41 @@ class GuestHost:
         export that made the host call: the call into the instance then meets this one
         answering, and is refused.
         """
-        slot = self._slot() if self._slot is not None else None
-        answering = Answering(slot) if slot is not None else None
+        return self.submit_action(key, method, args).result()
+
+    def submit_action(self, key: str, method: str, args: JsonValue) -> Future[JsonValue]:
+        """Submit an invocation independently of the thread reading the guest."""
+        if self._actions is None:
+            self._actions = ActionLoop()
+        return self._actions.submit(lambda: self.invoke_async(key, method, args))
+
+    async def invoke_async(self, key: str, method: str, args: JsonValue) -> JsonValue:
+        """Resolve a declared guest service or a host-provided action."""
+        ctx = self.context_or_error()
         try:
-            return self.context_or_error().get_as(key, GuestService).arc().call(method, args)
+            guest = ctx.get_as(key, GuestService).arc()
+        except AccessError:
+            try:
+                action = ctx.get_as(key, Registered).arc().action
+            except AccessError:
+                raise ValueError(
+                    f'no service "{key}": a guest provides none under that name, '
+                    "and the host registered no action there"
+                ) from None
+            return await action.call_async(method, args)
+        slot = self._slot() if self._slot is not None else None
+        guard = Answering(slot) if slot is not None else None
+        try:
+            return await guest.call_async(method, args)
         finally:
-            if answering is not None:
-                answering.release()
+            if guard is not None:
+                guard.release()
+
+    def close_actions(self) -> None:
+        """Release the host callback loop after the instance closes."""
+        if self._actions is not None:
+            self._actions.close()
+            self._actions = None
 
     def emit(self, event: str, payload: JsonValue) -> None:
         """Send an event to this instance's guest outside of any export."""

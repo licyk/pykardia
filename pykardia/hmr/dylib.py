@@ -125,6 +125,7 @@ class DylibInstance(AbiInstance):
 
     def close(self) -> None:
         """Release Python references only; guest dispose owns state and mappings stay retained."""
+        self.host.close_actions()
         self.state = None
 
 

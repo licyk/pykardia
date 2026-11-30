@@ -20,6 +20,7 @@ import threading
 import time
 import zipfile
 from abc import ABC, abstractmethod
+from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO
@@ -256,7 +257,7 @@ class _Pending:
     def __init__(self) -> None:
         """Start with no output, not cancelled, no answer."""
         self.output = b""
-        self.cancelled = False
+        self.actions: set[Future[JsonValue]] = set()
         self.result: bytes | Fault | ValueError | None = None
         self.arrived = threading.Event()
 
@@ -331,8 +332,9 @@ class ProcessInstance(GuestInstance):
         if deadline is None and timeout is not None:
             deadline = time.monotonic() + timeout
         number = next(self.calls)
-        control.on_cancel(lambda: self.shared.incoming.put(Cancel(number)))
         v3 = self.shared.protocol == 3
+        if not v3:
+            control.on_cancel(lambda: self.shared.incoming.put(Cancel(number)))
         if not v3 or export is not Export.CALL:
             # a version 1 guest speaks one exchange at a time; under version 3 the
             # lifecycle exports still do, as they change the instance
@@ -344,7 +346,7 @@ class ProcessInstance(GuestInstance):
                 if control.is_cancelled():
                     raise ValueError("the guest call was cancelled")
                 return (
-                    self.exchange(export, input, number, deadline)
+                    self.exchange(export, input, number, deadline, control)
                     if v3
                     else self.exchange_serial(number, export, input, deadline)
                 )
@@ -355,7 +357,7 @@ class ProcessInstance(GuestInstance):
         if control.is_cancelled():
             raise ValueError("the guest call was cancelled")
         try:
-            return self.exchange(export, input, number, deadline)
+            return self.exchange(export, input, number, deadline, control)
         except Fault as fault:
             raise self.fault(fault) from None
 
@@ -372,7 +374,14 @@ class ProcessInstance(GuestInstance):
         self.reader = threading.Thread(target=self.read_loop, name="guest-reader", daemon=True)
         self.reader.start()
 
-    def exchange(self, export: Export, input: bytes, number: int, deadline: float | None) -> bytes:
+    def exchange(
+        self,
+        export: Export,
+        input: bytes,
+        number: int,
+        deadline: float | None,
+        control: CallControl,
+    ) -> bytes:
         """Send the export and wait for its end; the reader answers the host calls."""
         pending = _Pending()
         with self.pending_lock:
@@ -382,17 +391,14 @@ class ProcessInstance(GuestInstance):
         self.shared.send(
             {"id": number, "export": export.value, "input": loads(input) if input else None}
         )
+        control.on_cancel(lambda: self.shared.incoming.put(Cancel(number)))
         if not pending.arrived.wait(
             None if deadline is None else max(0.0, deadline - time.monotonic())
         ):
             with self.pending_lock:
                 self.pending.pop(number, None)
             raise Fault(str(timed_out()), True)
-        with self.pending_lock:
-            fault = self.closed
-            result = pending.result
-        if fault is not None:
-            raise fault
+        result = pending.result
         if isinstance(result, Fault):
             raise result
         if not isinstance(result, bytes):
@@ -476,10 +482,12 @@ class ProcessInstance(GuestInstance):
                 self.dispatch(received.value)
             elif isinstance(received, Cancel):
                 with self.pending_lock:
-                    pending = self.pending.get(received.id)
-                    if pending is not None and not pending.cancelled:
-                        pending.cancelled = True
-                        self.shared.send({"cancel": received.id})
+                    pending = self.pending.pop(received.id, None)
+                if pending is not None:
+                    self.shared.send({"cancel": received.id})
+                    pending.finish(ValueError("the guest call was cancelled"))
+                    for action in tuple(pending.actions):
+                        action.cancel()
             else:
                 assert isinstance(received, Closed)
                 # the pipe threads killed the guest for this reason; it is theirs to report
@@ -489,6 +497,9 @@ class ProcessInstance(GuestInstance):
     def dispatch(self, message: JsonValue) -> None:
         """Hand one message to the export or host call it belongs to."""
         obj = message if isinstance(message, dict) else {}
+        if obj.get("call") == "invoke":
+            self.answer_action(obj)
+            return
         if "call" in obj:
             reply: dict[str, JsonValue]
             try:
@@ -516,27 +527,53 @@ class ProcessInstance(GuestInstance):
             if "output" in obj:
                 value = obj["output"]
                 pending.output = value.encode("utf-8") if isinstance(value, str) else b""
-                return
-            if "done" not in obj:
-                self.shared.kill(
-                    ExitCause.KILLED, f"unexpected message from guest: {text_of(message)}"
-                )
-                self.close_exchanges(
-                    Fault(f"unexpected message from guest: {text_of(message)}", True)
-                )
-                return
-            del self.pending[identity]
+                if "done" not in obj:
+                    return
+            if "done" in obj:
+                del self.pending[identity]
+        if "done" not in obj:
+            reason = f"unexpected message from guest: {text_of(message)}"
+            self.shared.kill(ExitCause.KILLED, reason)
+            self.close_exchanges(Fault(reason, True))
+            return
         status = i32(obj["done"], 1)
-        if pending.cancelled:
-            result: bytes | Fault | ValueError = ValueError("the guest call was cancelled")
-        elif status == 0:
-            result = pending.output
+        for action in tuple(pending.actions):
+            action.cancel()
+        if status == 0:
+            result: bytes | Fault | ValueError = pending.output
         elif pending.output:
             result = ValueError(pending.output.decode("utf-8", errors="replace"))
         else:
             result = ValueError(f"guest failed with status {status}")
         pending.finish(result)
         pending.arrived.set()
+
+    def answer_action(self, message: dict[str, JsonValue]) -> None:
+        """Keep the reader free to receive cancellation and other replies."""
+        identity = message.get("id")
+        pending = self.pending.get(identity) if type(identity) is int and identity else None
+        action = self.host.submit_action(
+            text(message, "key"), text(message, "method"), message.get("args")
+        )
+        if pending is not None:
+            pending.actions.add(action)
+        elif identity:
+            action.cancel()
+
+        def reply(future: Future[JsonValue]) -> None:
+            """Echo the sequence and export ID so overlapping callers receive their own answer."""
+            response = {key: message[key] for key in ("id", "seq") if key in message}
+            try:
+                response["result"] = future.result()
+            except CancelledError:
+                response["error"] = "the guest call was cancelled"
+            except Exception as error:
+                response["error"] = str(error)
+            if pending is not None:
+                pending.actions.discard(future)
+            self.shared.send(response)
+
+        action.add_done_callback(reply)
 
     def close_exchanges(self, fault: Fault) -> None:
         """End every exchange: the guest is gone for ``fault``."""
@@ -546,7 +583,8 @@ class ProcessInstance(GuestInstance):
             for pending in self.pending.values():
                 pending.finish(fault)
             self.pending.clear()
-            self.shared.reap()
+        self.host.close_actions()
+        self.shared.reap()
 
     def receive(self, deadline: float | None) -> JsonValue | Cancel:
         """Wait for the guest's next message, or a cancellation, until ``deadline``."""
@@ -581,6 +619,8 @@ class ProcessInstance(GuestInstance):
         """Kill and reap the process so no disposed instance is left running."""
         self.shared.kill(ExitCause.DISPOSED)
         self.shared.reap()
+        if self.reader is None:
+            self.host.close_actions()
 
 
 def text(message: dict[str, JsonValue], key: str) -> str:

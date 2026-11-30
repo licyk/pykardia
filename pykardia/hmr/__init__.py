@@ -1,5 +1,6 @@
 """Module graph and hot replacement facilities."""
 
+from pykardia.hmr.action import HostAction, register_action
 from pykardia.hmr.dylib import DylibSource
 from pykardia.hmr.exit import ExitCause, GuestExit, GuestExited, GuestHandle, GuestStarted
 from pykardia.hmr.graph import (
@@ -59,6 +60,8 @@ __all__: list[str] = [
     "Hmr",
     "HmrConfig",
     "HmrExt",
+    "HostAction",
+    "register_action",
     "ImportFailure",
     "Imports",
     "ModuleCode",

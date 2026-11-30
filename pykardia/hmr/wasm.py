@@ -101,6 +101,7 @@ class WasmInstance(AbiInstance):
 
     def close(self) -> None:
         """Release this instance's store memory and callback table after its last call."""
+        self.host.close_actions()
         self.store.close()
         self.linker.close()
 

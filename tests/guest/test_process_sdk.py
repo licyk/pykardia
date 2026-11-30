@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from pykardia import Context, JsonValue
 from pykardia.guest import Meta
 from pykardia.guest.export import export_process
 from pykardia.hmr import Exports, GuestService, ModuleCode, ModuleGraph, ModuleSource, ProcessSource
+from pykardia.hmr.action import HostAction, register_action
 
 
 class WithData(ModuleSource):
@@ -136,6 +138,46 @@ class ProcessSdkTests(unittest.IsolatedAsyncioTestCase):
                 proxy.call("view", "nothing")
         else:
             self.assertIsNone(proxy.call("view", "nothing"))
+
+    async def test_async_host_action_and_process_cancellation(self) -> None:
+        """Run actual invoke traffic, keeping other requests live during a pending action."""
+        entered, finished = threading.Event(), threading.Event()
+
+        class Action(HostAction):
+            """Return the payload or suspend until cancellation."""
+
+            async def call_async(self, method: str, args: JsonValue) -> JsonValue:
+                """Wait without occupying the protocol reader."""
+                if method == "wait":
+                    entered.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        finished.set()
+                await asyncio.sleep(0)
+                return args
+
+        register_action(self.root, "counter", Action())
+        self.root.provide_serialized_as("nothing", None)
+        path = Path(self.temp.name) / "proxy"
+        self.build_guest("Proxy", path)
+        definition = self.graph.import_(str(path)).plugin_def
+        assert definition is not None
+        await self.root.plugin_def(definition, {"initial": 2}).settled()
+        proxy = self.root.get_as("proxy", GuestService).arc()
+        echo: JsonValue = {"key": "counter", "method": "echo", "args": 5}
+        self.assertEqual(proxy.call("invoke", echo), 5)
+        if self.kind == "process":
+            wait = asyncio.create_task(
+                proxy.call_async("invoke", {"key": "counter", "method": "wait"})
+            )
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            self.assertEqual(await asyncio.wait_for(proxy.call_async("invoke", echo), 2), 5)
+            wait.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await wait
+            self.assertTrue(await asyncio.to_thread(finished.wait, 2))
+            self.assertEqual(await proxy.call_async("invoke", echo), 5)
 
     async def test_metadata_builders_preserve_explicit_null_and_unnamed_plugins(self) -> None:
         """Builder output has the original protocol fields, including optional and null cases."""
