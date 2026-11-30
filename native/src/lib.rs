@@ -2,7 +2,8 @@
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
-use std::sync::Mutex;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use wasmtime::{
     Caller, Config, Engine, Extern, Instance, Linker, Module, ResourceLimiter, Store, StoreLimits,
@@ -48,6 +49,7 @@ impl ResourceLimiter for Limits {
 struct Data {
     host: Py<PyAny>,
     limits: Limits,
+    epoch_failure: Arc<OnceLock<String>>,
 }
 
 fn ordinary(e: wasmtime::Error) -> PyErr {
@@ -82,6 +84,7 @@ fn set_macos_mach_ports(enabled: bool) -> PyResult<()> {
 
 #[pyclass(frozen)]
 struct Compiler {
+    epoch_failure: Arc<OnceLock<String>>,
     engine: Engine,
     fuel: Option<u64>,
     memory: Option<usize>,
@@ -99,19 +102,32 @@ impl Compiler {
             .macos_use_mach_ports(setting.0);
         let engine = Engine::new(&config).map_err(ordinary)?;
         setting.1 = true;
+        let epoch_failure = Arc::new(OnceLock::new());
         if timed {
+            let failure = epoch_failure.clone();
             let weak = engine.weak();
             std::thread::Builder::new()
                 .name("wasm-epoch".into())
                 .spawn(move || {
-                    while let Some(engine) = weak.upgrade() {
-                        engine.increment_epoch();
-                        drop(engine);
-                        std::thread::sleep(Duration::from_millis(10));
+                    let tick = || {
+                        while let Some(engine) = weak.upgrade() {
+                            engine.increment_epoch();
+                            drop(engine);
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    };
+                    if let Err(payload) = catch_unwind(AssertUnwindSafe(tick)) {
+                        let message = payload
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| payload.downcast_ref::<&str>().copied())
+                            .unwrap_or("wasm-epoch panicked");
+                        let _ = failure.set(message.to_owned());
                     }
                 })?;
         }
         Ok(Self {
+            epoch_failure,
             engine,
             fuel,
             memory,
@@ -123,6 +139,7 @@ impl Compiler {
             .detach(|| Module::new(&self.engine, bytes))
             .map_err(ordinary)?;
         Ok(Compiled {
+            epoch_failure: self.epoch_failure.clone(),
             module,
             memory: self.memory,
             fuel: self.fuel,
@@ -132,6 +149,7 @@ impl Compiler {
 
 #[pyclass(frozen)]
 struct Compiled {
+    epoch_failure: Arc<OnceLock<String>>,
     module: Module,
     memory: Option<usize>,
     fuel: Option<u64>,
@@ -154,6 +172,7 @@ impl Compiled {
             let mut store = Store::new(
                 engine,
                 Data {
+                    epoch_failure: self.epoch_failure.clone(),
                     host,
                     limits: Limits {
                         store: builder.build(),
@@ -184,6 +203,9 @@ fn budget(store: &mut Store<Data>, fuel: Option<u64>, ticks: Option<u64>) -> PyR
         store.set_fuel(fuel).map_err(ordinary)?;
     }
     if let Some(ticks) = ticks {
+        if let Some(reason) = store.data().epoch_failure.get() {
+            return Err(InstanceFailure::new_err(("Panicked", reason.clone())));
+        }
         store.set_epoch_deadline(ticks);
     }
     store.data_mut().limits.refused = false;
@@ -298,7 +320,11 @@ fn imports(linker: &mut Linker<Data>, module: &str) -> wasmtime::Result<()> {
             let mem = memory(&mut c)?;
             Python::attach(|py| {
                 let msg = c.data().host.getattr(py, "message")?;
-                let bytes = msg.bind(py).cast::<PyBytes>().map_err(PyErr::from)?.as_bytes();
+                let bytes = msg
+                    .bind(py)
+                    .cast::<PyBytes>()
+                    .map_err(PyErr::from)?
+                    .as_bytes();
                 mem.write(&mut c, ptr as u32 as usize, bytes)
                     .map_err(|_| bounds())
             })
